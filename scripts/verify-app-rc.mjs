@@ -34,7 +34,8 @@ export function verifyAcceptance(request, acceptance, evidence) {
   assert.equal(acceptance.selection, "app");
   assert.deepEqual(acceptance.deferredAcceptance, deferred);
   assert.equal(digest(JSON.stringify(acceptance)), request.acceptanceDigest);
-  assert.deepEqual(Object.keys(acceptance.acceptance).sort(), [...categories].sort());
+  assert.equal(Object.keys(acceptance.acceptance).length, categories.length);
+  assert.ok(categories.every(group => Object.hasOwn(acceptance.acceptance, group)));
   const files = new Set();
   for (const group of categories) {
     const entry = acceptance.acceptance[group];
@@ -114,7 +115,8 @@ export async function verifyAppRc(text, requestDigest, token, request = fetch) {
   verifyAppRcSource(input, { main, pulls, pull, reviews, ci, prepare, acceptanceRun, artifact, bytes });
   const { manifest, acceptance, evidence, packages } = inspect(bytes);
   verifyAcceptance(input, acceptance, evidence);
-  assert.deepEqual(Object.keys(packages).sort(), manifest.artifacts.map(item => item.file).sort());
+  assert.equal(Object.keys(packages).length, manifest.artifacts.length);
+  assert.ok(manifest.artifacts.every(item => Object.hasOwn(packages, item.file)));
   await verifyAppRcPackages(input, manifest, async name => ({
     ...packages[name], bytes: Buffer.from(packages[name].bytes, "base64"),
   }));

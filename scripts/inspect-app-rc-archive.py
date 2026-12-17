@@ -14,7 +14,9 @@ import zipfile
 MAX_ZIP = 32 * 1024 * 1024
 MAX_TAR = 32 * 1024 * 1024
 MAX_JSON = 1024 * 1024
-RELEASE_FILE = re.compile(r"vxturestudio-app-framework(?:-server)?-[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+\.tgz")
+MANIFEST = "manifest.json"
+ACCEPTANCE = "acceptance.json"
+RELEASE_FILE = re.compile(r"vxturestudio-app-framework(?:-server)?-\d+\.\d+\.\d+-rc\.\d+\.tgz", re.ASCII)
 EVIDENCE_FILE = re.compile(r"acceptance/[A-Za-z0-9_.-]+")
 
 
@@ -60,7 +62,7 @@ def inspect(payload):
             if item.is_dir():
                 require(name == "acceptance/")
                 continue
-            if name in ("manifest.json", "acceptance.json"):
+            if name in (MANIFEST, ACCEPTANCE):
                 require(item.file_size <= MAX_JSON)
                 documents[name] = json.loads(archive.read(item))
             elif EVIDENCE_FILE.fullmatch(name):
@@ -70,8 +72,9 @@ def inspect(payload):
                 packages[name] = {"bytes": base64.b64encode(packed).decode("ascii"), "metadata": package_metadata(packed)}
             else:
                 raise ValueError("Unexpected App RC archive entry")
-    require(documents.keys() == {"manifest.json", "acceptance.json"} and len(packages) == 2)
-    return dict(manifest=documents["manifest.json"], acceptance=documents["acceptance.json"], evidence=evidence, packages=packages)
+    require(documents.keys() == {MANIFEST, ACCEPTANCE} and len(packages) == 2)
+    return {"manifest": documents[MANIFEST], "acceptance": documents[ACCEPTANCE],
+            "evidence": evidence, "packages": packages}
 
 
 if __name__ == "__main__":
