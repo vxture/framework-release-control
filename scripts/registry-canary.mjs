@@ -46,7 +46,7 @@ try {
   assert.deepEqual(artifact.files.map(file => file.path).sort(), ["README.md", "package.json"]);
   assert.match(artifact.filename, /^vxturestudio-fw-release-control-canary-0\.0\.1-rc\.[01]\.tgz$/);
   if (mode === "pack") {
-    console.log("Synthetic package contents verified.");
+    console.log("Synthetic package contents verified. Integrity: " + artifact.integrity);
   } else {
     assert.equal(process.env.GITHUB_ACTIONS, "true", "Registry writes require Actions");
     assert.equal(process.env.GITHUB_REPOSITORY, "vxture/framework-release-control");
