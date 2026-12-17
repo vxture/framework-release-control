@@ -54,25 +54,37 @@ try {
     assert.ok(token, "Missing registry credential");
     await writeFile(resolve(directory, ".npmrc"), "@vxturestudio:registry=" + registry +
       "\n//npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}\n", { mode: 0o600 });
-    if (mode === "publish") {
-      assert.equal((await readMetadata(true)).status, 404, "Canary package already exists or registry access is unavailable");
-    }
-    const publish = npm(["publish", "./" + artifact.filename, "--ignore-scripts", "--tag", "rc", "--registry", registry, "--json"]);
+    const publishPackage = () => npm(["publish", "./" + artifact.filename, "--ignore-scripts",
+      "--tag", "rc", "--registry", registry, "--json"]);
     if (mode === "expect-denial") {
+      const publish = publishPackage();
       assert.equal(publish.status, 1, "Control workflow write was not denied");
       const result = JSON.parse(publish.stdout);
       assert.ok(["E403", "E404", "E401"].includes(result.error?.code), "Unexpected registry failure");
       console.log("GitHub Packages denied the control workflow token.");
     } else {
-      assert.equal(publish.status, 0, "Canary publication failed");
-      const metadata = await readMetadata(true);
+      let metadata = await readMetadata(true);
+      if (metadata.status === 404) {
+        assert.equal(publishPackage().status, 0, "Canary publication failed");
+        metadata = await readMetadata(true);
+      }
       assert.ok(metadata.ok, "Canary metadata could not be read");
-      assert.equal((await metadata.json()).visibility, "private");
-      assert.equal((await readMetadata(false)).status, 404, "Canary package is anonymously visible");
-      const view = npm(["view", `${name}@${version}`, "dist.integrity", "--registry", registry, "--json"]);
+      const pkg = await metadata.json();
+      assert.equal(pkg.visibility, "private");
+      assert.equal(pkg.name, "fw-release-control-canary");
+      assert.equal(pkg.repository?.full_name, "VXTURESTUDIO/vxture-framework");
+      assert.equal(pkg.version_count, 1, "Unexpected existing canary versions");
+      const view = npm(["view", `${name}@${version}`, "dist", "--registry", registry, "--json"]);
       assert.equal(view.status, 0, "Published canary integrity could not be read");
-      assert.equal(JSON.parse(view.stdout), artifact.integrity, "Published bytes differ");
-      console.log("Approved credential published the verified private canary.");
+      const published = JSON.parse(view.stdout);
+      assert.equal(published.integrity, artifact.integrity, "Published bytes differ");
+      const tarballUrl = new URL(published.tarball);
+      assert.equal(tarballUrl.origin, registry);
+      assert.ok(!tarballUrl.username && !tarballUrl.password);
+      const anonymous = await fetch(tarballUrl, { redirect: "manual", signal: AbortSignal.timeout(15000) });
+      assert.ok([401, 403, 404].includes(anonymous.status), "Canary archive was not denied to anonymous requests");
+      await anonymous.body?.cancel();
+      console.log("Approved credential verified the private canary and its published integrity.");
     }
   }
 } finally {
