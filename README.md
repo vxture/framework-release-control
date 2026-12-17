@@ -13,4 +13,10 @@ read credential, then verifies the downloaded bytes in memory. Its two
 environment secrets are a fine-grained token with Actions read access to
 the source repository and a private fixture selecting the artifact and its
 expected SHA-256. Logs contain only a fixed success or failure message.
+
+`scripts/app-rc-evidence.mjs` validates the proposed App RC release format.
+It requires an exact merged FW main commit, its successful CI and preparation
+runs, the approved archive digest and an acceptance-bound pair of tarballs.
+FW review workflow artifacts are rejected. The validator runs in tests and
+is available for wiring into an approved release workflow.
 Release approval and artifact verification for Vxture Framework
