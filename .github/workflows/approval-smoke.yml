@@ -1,0 +1,33 @@
+name: approval-smoke
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  quality-gate:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Verify workflow source and permissions
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          SOURCE_REF: ${{ github.ref }}
+          REF_PROTECTED: ${{ github.ref_protected }}
+        run: |
+          if [ "$EVENT_NAME" = workflow_dispatch ] || [ "$EVENT_NAME" = push ]; then
+            test "$SOURCE_REF" = refs/heads/main
+            test "$REF_PROTECTED" = true
+          fi
+  check-release-approval:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.ref_protected
+    needs: quality-gate
+    runs-on: ubuntu-24.04
+    environment: package-release
+    steps:
+      - name: Confirm approval gate
+        run: printf '%s\n' 'GitHub released the approval smoke job.'
