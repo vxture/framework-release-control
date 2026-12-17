@@ -20,13 +20,19 @@ export function assertInitialAppPair(artifacts) {
   }
 }
 
-export async function publishInitialAppPair(artifacts, registryApi, recheck) {
+export async function publishInitialAppPair(artifacts, registryApi, recheck, report = () => {}) {
   assertInitialAppPair(artifacts);
+  report("Checking the registry credential.");
   await registryApi.assertCredential();
+  report("Checking both registry package names.");
   await Promise.all(artifacts.map(item => registryApi.assertNameAbsent(item.name)));
-  for (const artifact of artifacts) {
+  for (const [index, artifact] of artifacts.entries()) {
+    const label = index === 0 ? "App core" : "App server";
+    report("Rechecking approval and source before " + label + ".");
     await recheck();
+    report("Writing " + label + " to the private registry.");
     await registryApi.publish(artifact);
+    report("Verifying the registry receipt for " + label + ".");
     await registryApi.assertPublished(artifact);
   }
 }
@@ -60,11 +66,12 @@ export function createRegistryApi(directory, token, { request = fetch, run = exe
       const canary = await response.json();
       assert.equal(canary.visibility, "private");
       assert.equal(canary.repository?.full_name?.toLowerCase(), sourceRepo.toLowerCase());
+      assert.equal(npm(["view", "@vxturestudio/fw-release-control-canary@0.0.1-rc.0", "version"]), "0.0.1-rc.0");
     },
     async assertNameAbsent(name) {
       const response = await metadata(name.split("/")[1]);
       assert.equal(response.status, 404, "Release package name is already occupied or registry access failed");
-      assert.equal((await response.json()).message, "Not Found");
+      await response.body?.cancel();
       assert.throws(() => npm(["view", name, "versions"]), error => {
         if (error.status !== 1) return false;
         try {
@@ -109,7 +116,7 @@ export async function publishToRegistry(artifacts, token, recheck) {
     await writeFile(join(directory, ".npmrc"),
       "@vxturestudio:registry=https://npm.pkg.github.com\n//npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}\n",
       { mode: 0o600, flag: "wx" });
-    await publishInitialAppPair(artifacts, createRegistryApi(directory, token), recheck);
+    await publishInitialAppPair(artifacts, createRegistryApi(directory, token), recheck, message => console.log(message));
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
