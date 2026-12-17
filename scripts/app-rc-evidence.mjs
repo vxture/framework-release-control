@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { rcPair } from "./rc-pairs.mjs";
 
 const ownerId = 163819449;
 const sourceRepo = "vxturestudio/vxture-framework";
-const names = ["@vxturestudio/app-framework", "@vxturestudio/app-framework-server"];
 const sha = /^[a-f0-9]{40}$/;
 const hash = /^[a-f0-9]{64}$/;
 const rc = /^(?!0\.0\.0-)(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-rc\.(0|[1-9][0-9]*)$/;
@@ -28,7 +28,8 @@ function exactRun(run, expected, sourceSha) {
 }
 
 /** Validate trusted API responses and the approved archive bytes before unpacking. */
-export function verifyAppRcSource(request, { main, pulls, pull, reviews, ci, prepare, acceptanceRun, artifact, bytes }) {
+export function verifyAppRcSource(request, { main, pulls, pull, reviews, ci, prepare, acceptanceRun, artifact, bytes }, selection = "app") {
+  const { prepareJob } = rcPair(selection);
   assert.match(request.sourceSha, sha);
   assert.match(request.prHeadSha, sha);
   assert.match(request.version, rc);
@@ -61,11 +62,11 @@ export function verifyAppRcSource(request, { main, pulls, pull, reviews, ci, pre
   exactRun(ci, { id: request.ciRunId, attempt: request.ciRunAttempt,
     path: ".github/workflows/ci.yml", event: "push", job: "quality-gate" }, request.sourceSha);
   exactRun(prepare, { id: request.prepareRunId, attempt: request.prepareRunAttempt,
-    path: ".github/workflows/prepare-app-rc.yml", event: "workflow_dispatch", job: "prepare-app-rc" }, request.sourceSha);
+    path: `.github/workflows/${prepareJob}.yml`, event: "workflow_dispatch", job: prepareJob }, request.sourceSha);
   exactRun(acceptanceRun, { id: request.acceptanceRunId, attempt: request.acceptanceRunAttempt,
     path: ".github/workflows/rc-validation.yml", event: "workflow_dispatch", job: "acceptance" }, request.sourceSha);
   assert.equal(artifact.id, request.artifactId);
-  assert.equal(artifact.name, `fw-app-rc-${request.sourceSha}`);
+  assert.equal(artifact.name, `fw-${selection}-rc-${request.sourceSha}`);
   assert.equal(artifact.workflow_run?.id, prepare.id);
   assert.equal(artifact.workflow_run.head_sha, request.sourceSha);
   assert.equal(artifact.expired, false);
@@ -75,7 +76,8 @@ export function verifyAppRcSource(request, { main, pulls, pull, reviews, ci, pre
 }
 
 /** Verify a release-format manifest and both archive inventories before any write. */
-export async function verifyAppRcPackages(request, manifest, readPackage) {
+export async function verifyAppRcPackages(request, manifest, readPackage, selection = "app") {
+  const { names } = rcPair(selection);
   assert.match(request.sourceSha, sha);
   assert.match(request.version, rc);
   assert.match(request.acceptanceDigest, hash);
@@ -83,11 +85,11 @@ export async function verifyAppRcPackages(request, manifest, readPackage) {
   assert.notEqual(manifest.eligibleForPublication, false, "Review bundles cannot publish");
   assert.equal(manifest.sourceSha, request.sourceSha);
   assert.equal(manifest.channel, "rc");
-  assert.equal(manifest.selection, "app");
+  assert.equal(manifest.selection, selection);
   assert.equal(manifest.acceptanceDigest, request.acceptanceDigest);
   assert.ok(id(request.acceptanceRunId));
   assert.equal(manifest.acceptanceRunId, String(request.acceptanceRunId));
-  assert.deepEqual(manifest.artifacts.map(item => item.name), names, "App pair is incomplete or out of order");
+  assert.deepEqual(manifest.artifacts.map(item => item.name), names, "Release pair is incomplete or out of order");
   for (const release of manifest.artifacts) {
     assert.equal(release.version, request.version);
     assert.equal(release.file, `${release.name.slice(1).replace("/", "-")}-${release.version}.tgz`);

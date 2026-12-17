@@ -16,7 +16,7 @@ MAX_TAR = 32 * 1024 * 1024
 MAX_JSON = 1024 * 1024
 MANIFEST = "manifest.json"
 ACCEPTANCE = "acceptance.json"
-RELEASE_FILE = re.compile(r"vxturestudio-app-framework(?:-server)?-\d+\.\d+\.\d+-rc\.\d+\.tgz", re.ASCII)
+AI_CANDIDATE = "acceptance/candidate-host-ai.json"
 EVIDENCE_FILE = re.compile(r"acceptance/[A-Za-z0-9_.-]+")
 
 
@@ -46,11 +46,16 @@ def package_metadata(payload):
     return metadata
 
 
-def inspect(payload):
+def inspect(payload, selection):
+    require(selection in ("app", "ai"))
+    release_file = re.compile(
+        rf"vxturestudio-{selection}-framework(?:-server)?-\d+\.\d+\.\d+-rc\.\d+\.tgz", re.ASCII
+    )
     require(len(payload) <= MAX_ZIP)
     documents = {}
     evidence = {}
     packages = {}
+    candidate = None
     with zipfile.ZipFile(io.BytesIO(payload)) as archive:
         entries = archive.infolist()
         require(len(entries) <= 128 and sum(item.file_size for item in entries) <= MAX_ZIP)
@@ -66,20 +71,25 @@ def inspect(payload):
                 require(item.file_size <= MAX_JSON)
                 documents[name] = json.loads(archive.read(item))
             elif EVIDENCE_FILE.fullmatch(name):
-                evidence["output/release/" + name] = hashlib.sha256(archive.read(item)).hexdigest()
-            elif RELEASE_FILE.fullmatch(name):
+                contents = archive.read(item)
+                evidence["output/release/" + name] = hashlib.sha256(contents).hexdigest()
+                if selection == "ai" and name == AI_CANDIDATE:
+                    require(item.file_size <= MAX_JSON)
+                    candidate = json.loads(contents)
+            elif release_file.fullmatch(name):
                 packed = archive.read(item)
                 packages[name] = {"bytes": base64.b64encode(packed).decode("ascii"), "metadata": package_metadata(packed)}
             else:
                 raise ValueError("Unexpected App RC archive entry")
     require(documents.keys() == {MANIFEST, ACCEPTANCE} and len(packages) == 2)
     return {"manifest": documents[MANIFEST], "acceptance": documents[ACCEPTANCE],
-            "evidence": evidence, "packages": packages}
+            "evidence": evidence, "packages": packages, "candidate": candidate}
 
 
 if __name__ == "__main__":
     try:
-        print(json.dumps(inspect(sys.stdin.buffer.read(MAX_ZIP + 1)), separators=(",", ":")))
+        require(len(sys.argv) == 2)
+        print(json.dumps(inspect(sys.stdin.buffer.read(MAX_ZIP + 1), sys.argv[1]), separators=(",", ":")))
     except (ValueError, TypeError, OSError, KeyError, EOFError, zipfile.BadZipFile, tarfile.TarError):
         print("App RC archive rejected.", file=sys.stderr)
         sys.exit(1)

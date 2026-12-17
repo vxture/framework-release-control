@@ -1,0 +1,53 @@
+name: publish-ai-rc
+
+on:
+  workflow_dispatch:
+    inputs:
+      request_sha256:
+        description: SHA-256 of the private AI RC release request
+        required: true
+        type: string
+      publish:
+        description: Publish the first private AI RC pair after approval
+        type: boolean
+        required: true
+        default: false
+
+permissions: {}
+concurrency:
+  group: publish-ai-rc
+  cancel-in-progress: false
+
+jobs:
+  publish-ai-rc:
+    if: github.ref == 'refs/heads/main' && github.ref_protected && github.actor_id == '163819449' && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: package-release
+    permissions:
+      actions: read
+      contents: read
+    env:
+      REQUEST_SHA256: ${{ inputs.request_sha256 }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+      - name: Verify approved AI RC without registry access
+        if: "!inputs.publish"
+        env:
+          CONTROL_READ_TOKEN: ${{ github.token }}
+          FW_AI_RC_REQUEST: ${{ secrets.FW_AI_RC_REQUEST }}
+          FW_RELEASE_PROVENANCE_TOKEN: ${{ secrets.FW_RELEASE_PROVENANCE_TOKEN }}
+        run: node scripts/publish-ai-rc.mjs --verify-only
+      - name: Publish and verify the approved first private AI RC pair
+        if: inputs.publish
+        env:
+          CONTROL_READ_TOKEN: ${{ github.token }}
+          FW_AI_RC_REQUEST: ${{ secrets.FW_AI_RC_REQUEST }}
+          FW_RELEASE_PROVENANCE_TOKEN: ${{ secrets.FW_RELEASE_PROVENANCE_TOKEN }}
+          FW_AI_RC_PACKAGES_TOKEN: ${{ secrets.FW_AI_RC_PACKAGES_TOKEN }}
+        run: node scripts/publish-ai-rc.mjs --publish

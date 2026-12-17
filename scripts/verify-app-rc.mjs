@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { rcPair } from "./rc-pairs.mjs";
 import { verifyAppRcPackages, verifyAppRcSource } from "./app-rc-evidence.mjs";
 
 const source = "VXTURESTUDIO/vxture-framework";
@@ -15,10 +16,16 @@ const categories = ["frameworkImplementation", "packedConsumers", "productIsolat
   "browserServerBoundary", "candidateHostAcceptance"];
 const deferred = ["figmaParity", "vxtplAcceptance", "realPlatformAcceptance", "userVisualAcceptance"];
 
-function approvedRequest(text, approvalDigest) {
+function approvedRequest(text, approvalDigest, selection) {
   assert.match(approvalDigest, hash);
   assert.equal(digest(text), approvalDigest, "The approval does not match the private request");
   const request = JSON.parse(text);
+  if (selection === "ai") {
+    assert.equal(request.selection, "ai");
+    assert.match(request.productSha, sha);
+  } else {
+    assert.equal(request.selection ?? "app", "app");
+  }
   for (const key of ["sourceSha", "prHeadSha"]) assert.match(request[key], sha);
   for (const key of ["archiveSha256", "acceptanceDigest"]) assert.match(request[key], hash);
   for (const key of ["ciRunId", "ciRunAttempt", "prepareRunId", "prepareRunAttempt",
@@ -26,12 +33,12 @@ function approvedRequest(text, approvalDigest) {
   return request;
 }
 
-export function verifyAcceptance(request, acceptance, evidence) {
+export function verifyAcceptance(request, acceptance, evidence, selection = "app") {
   assert.equal(acceptance.schemaVersion, 1);
   assert.equal(acceptance.sourceSha, request.sourceSha);
   assert.match(acceptance.sourceDigest, hash);
   assert.equal(acceptance.channel, "rc");
-  assert.equal(acceptance.selection, "app");
+  assert.equal(acceptance.selection, selection);
   assert.deepEqual(acceptance.deferredAcceptance, deferred);
   assert.equal(digest(JSON.stringify(acceptance)), request.acceptanceDigest);
   assert.equal(Object.keys(acceptance.acceptance).length, categories.length);
@@ -52,17 +59,31 @@ export function verifyAcceptance(request, acceptance, evidence) {
   assert.equal(Object.keys(evidence).length, files.size);
 }
 
-function inspect(bytes) {
+export function verifyAiProductAcceptance(input, acceptance, manifest, candidate) {
+  assert.ok(acceptance.acceptance.candidateHostAcceptance.artifacts.some(
+    item => item.path === "output/release/acceptance/candidate-host-ai.json"));
+  assert.equal(candidate.frameworkSha, input.sourceSha);
+  assert.equal(candidate.productSha, input.productSha);
+  assert.equal(candidate.scope, "synthetic-host-not-production");
+  assert.equal(candidate.result.scope, "synthetic-postgres-not-production");
+  assert.equal(candidate.result.passed, true);
+  assert.deepEqual(candidate.result.typecheck, { strict: true, skipLibCheck: false, sourceAliases: false });
+  assert.ok(candidate.result.checks.length >= 5 && candidate.result.checks.every(check => check.passed === true));
+  assert.deepEqual(candidate.result.packages, manifest.artifacts.map(({ name, file, version, sha256 }) => ({ name, file, version, sha256 })));
+}
+
+function inspect(bytes, selection) {
   const python = process.platform === "win32" ? "python" : "python3";
-  const result = spawnSync(python, [fileURLToPath(new URL("inspect-app-rc-archive.py", import.meta.url))],
+  const result = spawnSync(python, [fileURLToPath(new URL("inspect-app-rc-archive.py", import.meta.url)), selection],
     { input: bytes, encoding: "utf8", maxBuffer: 48 * 1024 * 1024, timeout: 30000, windowsHide: true,
       env: Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("FW_"))) });
   assert.equal(result.status, 0, "Archive inspection failed");
   return JSON.parse(result.stdout);
 }
 
-export async function verifyAppRc(text, requestDigest, token, request = fetch) {
-  const input = approvedRequest(text, requestDigest);
+export async function verifyFrameworkRc(selection, text, requestDigest, token, request = fetch) {
+  rcPair(selection);
+  const input = approvedRequest(text, requestDigest, selection);
   assert.ok(token);
   const api = (path, redirect = "error") => request(endpoint + path, {
     headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json",
@@ -112,15 +133,16 @@ export async function verifyAppRc(text, requestDigest, token, request = fetch) {
     chunks.push(chunk);
   }
   const bytes = Buffer.concat(chunks, count);
-  verifyAppRcSource(input, { main, pulls, pull, reviews, ci, prepare, acceptanceRun, artifact, bytes });
-  const { manifest, acceptance, evidence, packages } = inspect(bytes);
-  verifyAcceptance(input, acceptance, evidence);
+  verifyAppRcSource(input, { main, pulls, pull, reviews, ci, prepare, acceptanceRun, artifact, bytes }, selection);
+  const { manifest, acceptance, evidence, packages, candidate } = inspect(bytes, selection);
+  verifyAcceptance(input, acceptance, evidence, selection);
+  if (selection === 'ai') verifyAiProductAcceptance(input, acceptance, manifest, candidate);
   assert.equal(Object.keys(packages).length, manifest.artifacts.length);
   assert.ok(manifest.artifacts.every(item => Object.hasOwn(packages, item.file)));
   const archives = new Map(manifest.artifacts.map(({ file }) => [file, {
     metadata: packages[file].metadata, bytes: Buffer.from(packages[file].bytes, "base64"),
   }]));
-  await verifyAppRcPackages(input, manifest, name => archives.get(name));
+  await verifyAppRcPackages(input, manifest, name => archives.get(name), selection);
   async function recheck() {
     const [after, ciAfter, prepareAfter, acceptAfter] = await Promise.all([
       get("/commits/main"), get(`/actions/runs/${input.ciRunId}`),
@@ -136,6 +158,10 @@ export async function verifyAppRc(text, requestDigest, token, request = fetch) {
   await recheck();
   const artifacts = manifest.artifacts.map(item => ({ ...item, ...archives.get(item.file) }));
   return { artifacts, recheck };
+}
+
+export function verifyAppRc(text, requestDigest, token, request = fetch) {
+  return verifyFrameworkRc("app", text, requestDigest, token, request);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

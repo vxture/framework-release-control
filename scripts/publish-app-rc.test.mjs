@@ -222,3 +222,18 @@ test("only the manual write step receives the package token", async () => {
   assert.match(publish, /--publish/);
   assert.doesNotMatch(workflow, /packages: write|upload-artifact|pull_request/);
 });
+
+test("AI requires its native workflow approval and references a separate write secret", async () => {
+  const aiEnv = { ...controlEnv, GITHUB_WORKFLOW_REF: controlEnv.GITHUB_WORKFLOW_REF.replace("publish-app-rc", "publish-ai-rc") };
+  await assertApprovedPublication(aiEnv, controlApi(), "ai");
+  await assert.rejects(assertApprovedPublication(controlEnv, controlApi(), "ai"));
+  await assert.rejects(assertApprovedPublication(aiEnv, controlApi({ reviews: [] }), "ai"));
+  const workflow = await readFile(new URL("../.github/workflows/publish-ai-rc.yml", import.meta.url), "utf8");
+  const [verifyOnly, publish] = workflow.split("      - name: Publish and verify");
+  assert.match(verifyOnly, /default: false/);
+  assert.match(verifyOnly, /environment: package-release/);
+  assert.match(verifyOnly, /FW_AI_RC_REQUEST/);
+  assert.doesNotMatch(verifyOnly, /PACKAGES_TOKEN/);
+  assert.match(publish, /FW_AI_RC_PACKAGES_TOKEN/);
+  assert.doesNotMatch(workflow, /FW_APP_RC|packages: write/);
+});
