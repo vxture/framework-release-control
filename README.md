@@ -18,7 +18,18 @@ expected SHA-256. Logs contain only a fixed success or failure message.
 It requires an exact merged FW main commit, its successful CI and preparation
 runs, the approved archive digest and an acceptance-bound pair of tarballs.
 FW review workflow artifacts are rejected. The validator runs in tests and
-is available for wiring into an approved release workflow.
+is used by the App RC verification workflow on protected main.
+
+`verify-app-rc` requires environment approval and verifies a private request
+whose SHA-256 is the dispatch input. Store the exact request JSON in
+`package-release` as `FW_APP_RC_REQUEST`. Its fields are sourceSha, prHeadSha,
+version, designSystem, archiveSha256, artifactId, ciRunId, ciRunAttempt,
+prepareRunId, prepareRunAttempt, acceptanceRunId, acceptanceRunAttempt and
+acceptanceDigest. Run and artifact IDs and attempts are positive integers.
+The separate environment secret `FW_RELEASE_PROVENANCE_TOKEN` needs Actions,
+Contents and Pull requests read access on the single FW source repository.
+The verification workflow processes the ZIP and package inventories in
+memory, checks current main again and publishes a fixed log receipt.
 
 The registry canary workflow uses a separate approval environment. After
 approval, its short-lived package credential creates a private synthetic

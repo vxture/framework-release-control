@@ -28,7 +28,7 @@ function exactRun(run, expected, sourceSha) {
 }
 
 /** Validate trusted API responses and the approved archive bytes before unpacking. */
-export function verifyAppRcSource(request, { main, pulls, pull, reviews, ci, prepare, artifact, bytes }) {
+export function verifyAppRcSource(request, { main, pulls, pull, reviews, ci, prepare, acceptanceRun, artifact, bytes }) {
   assert.match(request.sourceSha, sha);
   assert.match(request.prHeadSha, sha);
   assert.match(request.version, rc);
@@ -62,6 +62,8 @@ export function verifyAppRcSource(request, { main, pulls, pull, reviews, ci, pre
     path: ".github/workflows/ci.yml", event: "push", job: "quality-gate" }, request.sourceSha);
   exactRun(prepare, { id: request.prepareRunId, attempt: request.prepareRunAttempt,
     path: ".github/workflows/prepare-app-rc.yml", event: "workflow_dispatch", job: "prepare-app-rc" }, request.sourceSha);
+  exactRun(acceptanceRun, { id: request.acceptanceRunId, attempt: request.acceptanceRunAttempt,
+    path: ".github/workflows/rc-validation.yml", event: "workflow_dispatch", job: "acceptance" }, request.sourceSha);
   assert.equal(artifact.id, request.artifactId);
   assert.equal(artifact.name, `fw-app-rc-${request.sourceSha}`);
   assert.equal(artifact.workflow_run?.id, prepare.id);
