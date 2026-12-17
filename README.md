@@ -56,3 +56,15 @@ package and verifies the package visibility and registry integrity. A separate
 job with the control repository's workflow token checks that it cannot add
 a version. The canary has no Framework code or dependencies.
 Release approval and artifact verification for Vxture Framework
+
+## AI RC candidate
+
+`publish-ai-rc` prepares and verifies the first private AI pair using
+`FW_AI_RC_REQUEST`. Its JSON uses the App request fields plus
+`selection: "ai"` and `productSha`, the exact vxtpl main commit used for
+the PostgreSQL candidate check. Verification checks the private
+`prepare-ai-rc` run, the ordered AI archive set, and both tarball digests
+recorded during the product acceptance. The workflow defaults to verify-only
+and requires the maintainer's native approval. A separately approved
+write run uses its own `FW_AI_RC_PACKAGES_TOKEN`. An uncertain or partial
+write stops for registry reconciliation.

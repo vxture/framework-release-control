@@ -4,30 +4,30 @@ import { createHash } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { rcPair } from "./rc-pairs.mjs";
 
 const org = "VXTURESTUDIO";
 const registry = "https://npm.pkg.github.com";
 const sourceRepo = org + "/vxture-framework";
-const expectedNames = ["@vxturestudio/app-framework", "@vxturestudio/app-framework-server"];
-const directories = ["packages/framework", "packages/framework-server"];
 
-export function assertInitialAppPair(artifacts) {
-  assert.deepEqual(artifacts.map(item => item.name), expectedNames);
+export function assertInitialRcPair(artifacts, selection) {
+  const { names, directories } = rcPair(selection);
+  assert.deepEqual(artifacts.map(item => item.name), names);
   for (const [index, { metadata }] of artifacts.entries()) {
     assert.deepEqual(metadata.repository, {
       type: "git", url: "https://github.com/" + sourceRepo + ".git", directory: directories[index],
-    }, "App packages must link to the reviewed private FW source");
+    }, "RC packages must link to the reviewed private FW source");
   }
 }
 
-export async function publishInitialAppPair(artifacts, registryApi, recheck, report = () => {}) {
-  assertInitialAppPair(artifacts);
+export async function publishInitialRcPair(artifacts, registryApi, recheck, report, selection) {
+  assertInitialRcPair(artifacts, selection);
   report("Checking the registry credential.");
   await registryApi.assertCredential();
   report("Checking both registry package names.");
   await Promise.all(artifacts.map(item => registryApi.assertNameAbsent(item.name)));
   for (const [index, artifact] of artifacts.entries()) {
-    const label = index === 0 ? "App core" : "App server";
+    const label = rcPair(selection).label + (index === 0 ? " core" : " server");
     report("Rechecking approval and source before " + label + ".");
     await recheck();
     report("Writing " + label + " to the private registry.");
@@ -35,6 +35,10 @@ export async function publishInitialAppPair(artifacts, registryApi, recheck, rep
     report("Verifying the registry receipt for " + label + ".");
     await registryApi.assertPublished(artifact);
   }
+}
+
+export function publishInitialAppPair(artifacts, registryApi, recheck, report = () => {}) {
+  return publishInitialRcPair(artifacts, registryApi, recheck, report, "app");
 }
 
 export function createRegistryApi(directory, token, { request = fetch, run = execFileSync } = {}) {
@@ -109,14 +113,14 @@ export function createRegistryApi(directory, token, { request = fetch, run = exe
   };
 }
 
-export async function publishToRegistry(artifacts, token, recheck) {
+export async function publishToRegistry(artifacts, token, recheck, selection = "app") {
   assert.ok(token, "The approved environment must provide a dedicated package credential");
-  const directory = await mkdtemp(join(tmpdir(), "fw-app-rc-publish-"));
+  const directory = await mkdtemp(join(tmpdir(), "fw-rc-publish-"));
   try {
     await writeFile(join(directory, ".npmrc"),
       "@vxturestudio:registry=https://npm.pkg.github.com\n//npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}\n",
       { mode: 0o600, flag: "wx" });
-    await publishInitialAppPair(artifacts, createRegistryApi(directory, token), recheck, message => console.log(message));
+    await publishInitialRcPair(artifacts, createRegistryApi(directory, token), recheck, message => console.log(message), selection);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

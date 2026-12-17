@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
-import { verifyAppRc } from "./verify-app-rc.mjs";
+import { verifyAppRc, verifyFrameworkRc } from "./verify-app-rc.mjs";
 
 const sourceSha = "a".repeat(40), prHeadSha = "b".repeat(40), version = "1.0.0-rc.0";
 const evidenceNames = ["frameworkImplementation", "packedConsumers", "productIsolation", "browserServerBoundary", "candidateHostAcceptance"];
@@ -17,7 +17,9 @@ const manifest = { schemaVersion: 1, sourceSha, channel: "rc", selection: "app",
 const designSystem = "18.0.0-rc.0";
 const python = process.platform === "win32" ? "python" : "python3";
 
-function fixtureArchive({ badEvidence = false, extra = false } = {}) {
+function fixtureArchive({ badEvidence = false, extra = false, selection = "app", changedCandidate = false } = {}) {
+  const source = { ...acceptance, selection };
+  const release = { ...manifest, selection };
   const result = spawnSync(python, ["-c", `
 import hashlib, io, json, sys, tarfile, zipfile
 data = json.load(sys.stdin)
@@ -26,12 +28,12 @@ release["artifacts"] = []
 output = io.BytesIO()
 with zipfile.ZipFile(output, "w") as archive:
     for suffix in ("", "-server"):
-        name = "@vxturestudio/app-framework" + suffix
+        name = "@vxturestudio/" + release["selection"] + "-framework" + suffix
         version = data["version"]
         metadata = {"name": name, "version": version, "private": False,
                     "publishConfig": {"registry": "https://npm.pkg.github.com"}}
         if suffix:
-            metadata["dependencies"] = {"@vxturestudio/app-framework": version}
+            metadata["dependencies"] = {name.removesuffix("-server"): version}
         else:
             metadata["peerDependencies"] = {"@vxture/design-system": data["designSystem"]}
         package = io.BytesIO()
@@ -45,6 +47,23 @@ with zipfile.ZipFile(output, "w") as archive:
         file = name[1:].replace("/", "-") + "-" + version + ".tgz"
         archive.writestr(file, payload)
         release["artifacts"].append(dict(name=name, version=version, file=file, sha256=hashlib.sha256(payload).hexdigest()))
+    if release["selection"] == "ai":
+        candidate = dict(
+            frameworkSha=release["sourceSha"], productSha=data["productSha"],
+            scope="synthetic-host-not-production",
+            result=dict(scope="synthetic-postgres-not-production", passed=True,
+                        typecheck=dict(strict=True, skipLibCheck=False, sourceAliases=False),
+                        checks=[dict(passed=True)] * 5, packages=[dict(item) for item in release["artifacts"]]))
+        if data["changedCandidate"]:
+            candidate["result"]["packages"][0]["sha256"] = "0" * 64
+        payload = json.dumps(candidate).encode()
+        file = "acceptance/candidate-host-ai.json"
+        archive.writestr(file, payload)
+        data["acceptance"]["acceptance"]["candidateHostAcceptance"]["artifacts"].append(
+            dict(path="output/release/" + file, sha256=hashlib.sha256(payload).hexdigest()))
+        serialized = json.dumps(data["acceptance"], separators=(",", ":")).encode()
+        release["acceptanceDigest"] = hashlib.sha256(serialized).hexdigest()
+        print(release["acceptanceDigest"], file=sys.stderr)
     archive.writestr("manifest.json", json.dumps(release))
     archive.writestr("acceptance.json", json.dumps(data["acceptance"]))
     for index, evidence in enumerate(data["evidenceNames"]):
@@ -52,15 +71,18 @@ with zipfile.ZipFile(output, "w") as archive:
     if data["extra"]:
         archive.writestr("private-log.txt", "outside release inventory")
 sys.stdout.buffer.write(output.getvalue())
-`], { input: JSON.stringify({ acceptance, evidenceNames, manifest, version, designSystem, badEvidence, extra }) });
+`], { input: JSON.stringify({ acceptance: source, evidenceNames, manifest: release, version, designSystem, badEvidence, extra, changedCandidate, productSha: "d".repeat(40) }) });
   assert.equal(result.status, 0, String(result.stderr));
+  if (selection === "ai") return { bytes: result.stdout, digest: String(result.stderr).trim() };
   return result.stdout;
 }
 
-function mock(archive, { drift = false } = {}) {
+function mock(archive, { drift = false, selection = "app", digestOfAcceptance = acceptanceDigest, productSha = "d".repeat(40), wrongPreparation = false } = {}) {
   const input = { sourceSha, prHeadSha, version, designSystem, archiveSha256: digest(archive),
-    acceptanceDigest, ciRunId: 11, ciRunAttempt: 1, prepareRunId: 12, prepareRunAttempt: 1,
+    acceptanceDigest: digestOfAcceptance, ciRunId: 11, ciRunAttempt: 1, prepareRunId: 12, prepareRunAttempt: 1,
     acceptanceRunId: 13, acceptanceRunAttempt: 1, artifactId: 14 };
+  if (selection === "ai") Object.assign(input, { selection, productSha });
+  const prepareJob = "prepare-" + (wrongPreparation ? "app" : selection) + "-rc";
   const repo = { full_name: "VXTURESTUDIO/vxture-framework" };
   const owner = { type: "User", id: 163819449 };
   const pull = { number: 1, state: "closed", merged: true, merge_commit_sha: sourceSha, head: { sha: prHeadSha },
@@ -68,7 +90,7 @@ function mock(archive, { drift = false } = {}) {
   const green = { status: "completed", conclusion: "success" };
   const runs = {
     11: ["ci.yml", "push", "quality-gate"],
-    12: ["prepare-app-rc.yml", "workflow_dispatch", "prepare-app-rc"],
+    12: [prepareJob + ".yml", "workflow_dispatch", prepareJob],
     13: ["rc-validation.yml", "workflow_dispatch", "acceptance"],
   };
   const fixture = {
@@ -76,7 +98,7 @@ function mock(archive, { drift = false } = {}) {
     [`/commits/${sourceSha}/pulls?per_page=100`]: [pull],
     "/pulls/1": pull,
     "/pulls/1/reviews?per_page=100": [],
-    "/actions/artifacts/14": { id: 14, name: "fw-app-rc-" + sourceSha, size_in_bytes: archive.length,
+    "/actions/artifacts/14": { id: 14, name: "fw-" + selection + "-rc-" + sourceSha, size_in_bytes: archive.length,
       digest: "sha256:" + input.archiveSha256, expired: false, workflow_run: { id: 12, head_sha: sourceSha } },
   };
   for (const [id, [path, event, name]] of Object.entries(runs)) {
@@ -123,4 +145,24 @@ test("rejects stale source, extra files and a changed evidence payload", async (
     const { text, fetch } = mock(archive, options);
     await assert.rejects(verifyAppRc(text, digest(text), "fixture-token", fetch));
   }
+});
+
+test("AI accepts its exact PostgreSQL candidate and refuses substituted requests, jobs and tarballs", async () => {
+  const archive = fixtureArchive({ selection: "ai" });
+  const options = { selection: "ai", digestOfAcceptance: archive.digest };
+  const valid = mock(archive.bytes, options);
+  const verified = await verifyFrameworkRc("ai", valid.text, digest(valid.text), "fixture-token", valid.fetch);
+  assert.deepEqual(verified.artifacts.map(item => item.name),
+    ["@vxturestudio/ai-framework", "@vxturestudio/ai-framework-server"]);
+  await assert.rejects(verifyAppRc(valid.text, digest(valid.text), "fixture-token", valid.fetch));
+
+  for (const mismatch of [{ productSha: "e".repeat(40) }, { wrongPreparation: true }]) {
+    const fixture = mock(archive.bytes, { ...options, ...mismatch });
+    await assert.rejects(verifyFrameworkRc("ai", fixture.text, digest(fixture.text), "fixture-token", fixture.fetch));
+  }
+  const wrong = fixtureArchive({ selection: "ai", changedCandidate: true });
+  const fixture = mock(wrong.bytes, { ...options, digestOfAcceptance: wrong.digest });
+  await assert.rejects(verifyFrameworkRc("ai", fixture.text, digest(fixture.text), "fixture-token", fixture.fetch));
+  const app = mock(fixtureArchive(), { ...options, digestOfAcceptance: acceptanceDigest });
+  await assert.rejects(verifyFrameworkRc("ai", app.text, digest(app.text), "fixture-token", app.fetch));
 });

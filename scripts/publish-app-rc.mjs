@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import { pathToFileURL } from "node:url";
-import { verifyAppRc } from "./verify-app-rc.mjs";
-import { assertInitialAppPair, publishToRegistry } from "./registry-app-rc.mjs";
+import { rcPair } from "./rc-pairs.mjs";
+import { verifyFrameworkRc } from "./verify-app-rc.mjs";
+import { assertInitialRcPair, publishToRegistry } from "./registry-app-rc.mjs";
 
 const repo = "vxture/framework-release-control";
-const workflow = ".github/workflows/publish-app-rc.yml";
 const maintainer = "163819449";
 
-export async function assertApprovedPublication(env, request = fetch) {
+export async function assertApprovedPublication(env, request = fetch, selection = "app") {
+  const workflow = ".github/workflows/" + rcPair(selection).publishJob + ".yml";
   assert.equal(env.GITHUB_ACTIONS, "true");
   assert.equal(env.GITHUB_REPOSITORY, repo);
   assert.equal(env.GITHUB_REF, "refs/heads/main");
@@ -45,30 +46,34 @@ export async function assertApprovedPublication(env, request = fetch) {
   assert.equal(reviews[0].user?.id, Number(maintainer));
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const env = process.env;
-  const args = process.argv.slice(2);
+export async function runApprovedPublication(selection, env, args) {
+  const { label } = rcPair(selection);
+  const prefix = "FW_" + selection.toUpperCase() + "_RC";
   let writing = false;
   try {
     assert.equal(args.length, 1);
     assert.ok(["--verify-only", "--publish"].includes(args[0]));
-    await assertApprovedPublication(env);
-    const { artifacts, recheck } = await verifyAppRc(
-      env.FW_APP_RC_REQUEST, env.REQUEST_SHA256, env.FW_RELEASE_PROVENANCE_TOKEN);
-    assertInitialAppPair(artifacts);
+    await assertApprovedPublication(env, fetch, selection);
+    const { artifacts, recheck } = await verifyFrameworkRc(selection,
+      env[prefix + '_REQUEST'], env.REQUEST_SHA256, env.FW_RELEASE_PROVENANCE_TOKEN);
+    assertInitialRcPair(artifacts, selection);
     if (args[0] === "--publish") {
       writing = true;
-      await publishToRegistry(artifacts, env.FW_APP_RC_PACKAGES_TOKEN, async () => {
-        await Promise.all([assertApprovedPublication(env), recheck()]);
-      });
-      console.log("The approved private App RC pair was published and both registry receipts verified.");
+      await publishToRegistry(artifacts, env[prefix + '_PACKAGES_TOKEN'], async () => {
+        await Promise.all([assertApprovedPublication(env, fetch, selection), recheck()]);
+      }, selection);
+      console.log("The approved private " + label + " RC pair was published and both registry receipts verified.");
     } else {
-      console.log("Approval, source, package provenance and registry targets verified. No registry write was performed.");
+      console.log("Approval, source, package provenance and intended package names verified. No registry write was performed.");
     }
   } catch {
     console.error(writing
-      ? "App RC registry phase stopped. Reconcile both private package records before any new dispatch."
-      : "App RC preparation stopped before registry writes. Check the approval, private request and source evidence.");
+      ? label + " RC registry phase stopped. Reconcile both private package records before any new dispatch."
+      : label + " RC preparation stopped before registry writes. Check the approval, private request and source evidence.");
     process.exitCode = 1;
   }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  await runApprovedPublication("app", process.env, process.argv.slice(2));
 }
