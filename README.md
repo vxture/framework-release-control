@@ -31,6 +31,25 @@ Contents and Pull requests read access on the single FW source repository.
 The verification workflow processes the ZIP and package inventories in
 memory, checks current main again and publishes a fixed log receipt.
 
+`publish-app-rc` prepares the first App RC registry release from the same
+private request. The dispatch defaults to an approval-gated verification
+of the exact source, evidence, tarballs and package destinations. With
+`publish=true`, the maintainer separately approves the write run and the
+job verifies that approval before using `FW_APP_RC_PACKAGES_TOKEN`. This
+environment secret uses a short-lived classic token for the maintainer
+with GitHub Packages write access. GitHub Packages token access follows
+the account's package permissions. The workflow token itself has read
+permissions for Actions and Contents.
+
+The workflow checks the registry credential against the private canary
+and confirms both App package names are unoccupied. It publishes core
+first, verifies its private visibility, integrity, repository association
+and `rc` tag, then repeats those checks for the server package. This workflow
+is for the first App RC pair. In the event of an uncertain or partial write,
+reconcile both package records privately. Any recovery needs a separate
+review. Registry output stays private, and the host deletes the temporary
+package files and npm cache. An approval-bound write runs once.
+
 The registry canary workflow uses a separate approval environment. After
 approval, its short-lived package credential creates a private synthetic
 package and verifies the package visibility and registry integrity. A separate

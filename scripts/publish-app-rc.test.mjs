@@ -1,0 +1,216 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { assertApprovedPublication } from "./publish-app-rc.mjs";
+import { createRegistryApi, publishInitialAppPair } from "./registry-app-rc.mjs";
+
+const owner = 163819449;
+const control = "vxture/framework-release-control";
+const source = "VXTURESTUDIO/vxture-framework";
+const sha = "a".repeat(40);
+const version = "1.0.0-rc.0";
+const registry = "https://npm.pkg.github.com";
+const controlEnv = {
+  GITHUB_ACTIONS: "true", GITHUB_REPOSITORY: control, GITHUB_REF: "refs/heads/main",
+  GITHUB_REF_PROTECTED: "true", GITHUB_WORKFLOW_REF: control + "/.github/workflows/publish-app-rc.yml@refs/heads/main",
+  GITHUB_EVENT_NAME: "workflow_dispatch", GITHUB_ACTOR_ID: String(owner), GITHUB_RUN_ATTEMPT: "1",
+  GITHUB_RUN_ID: "5", GITHUB_SHA: sha, CONTROL_READ_TOKEN: "control-fixture",
+};
+const environment = {
+  name: "package-release", can_admins_bypass: false, deployment_branch_policy: { protected_branches: true },
+  protection_rules: [{ type: "required_reviewers", prevent_self_review: false,
+    reviewers: [{ type: "User", reviewer: { id: owner } }] }],
+};
+const approval = { state: "approved", user: { id: owner }, environments: [{ name: "package-release" }] };
+
+function controlApi({ main = sha, reviews = [approval], protection = environment } = {}) {
+  const routes = { "/commits/main": { sha: main }, "/actions/runs/5/approvals": reviews,
+    "/environments/package-release": protection };
+  return async (url, options) => {
+    assert.equal(options.headers.Authorization, "Bearer control-fixture");
+    const path = url.replace("https://api.github.com/repos/" + control, "");
+    assert.ok(Object.hasOwn(routes, path));
+    return Response.json(routes[path]);
+  };
+}
+
+function pair() {
+  return ["", "-server"].map(suffix => ({
+    name: "@vxturestudio/app-framework" + suffix, version,
+    file: "vxturestudio-app-framework" + suffix + "-" + version + ".tgz",
+    bytes: Buffer.from("fixture " + suffix),
+    metadata: { repository: { type: "git", url: "https://github.com/" + source + ".git",
+      directory: "packages/framework" + suffix } },
+  }));
+}
+
+test("the published workflow resolves approval on its current protected main", async () => {
+  await assertApprovedPublication(controlEnv, controlApi());
+  for (const overrides of [
+    { GITHUB_RUN_ATTEMPT: "2" }, { GITHUB_ACTOR_ID: "9" }, { GITHUB_REF_PROTECTED: "false" },
+    { GITHUB_ACTIONS: "false" }, { GITHUB_EVENT_NAME: "push" }, { GITHUB_WORKFLOW_REF: "another/workflow" },
+  ]) {
+    await assert.rejects(assertApprovedPublication({ ...controlEnv, ...overrides }, controlApi()));
+  }
+  for (const options of [
+    { reviews: [] }, { reviews: [{ ...approval, state: "rejected" }] },
+    { reviews: [{ ...approval, user: { id: 9 } }] },
+    { protection: { ...environment, can_admins_bypass: true } }, { main: "b".repeat(40) },
+  ]) {
+    await assert.rejects(assertApprovedPublication(controlEnv, controlApi(options)));
+  }
+});
+
+function callsForRelease({ occupied, writeError, receiptError } = {}) {
+  const events = [];
+  const registryApi = {
+    assertCredential: async () => events.push("credential"),
+    assertNameAbsent: async name => {
+      events.push("absent " + name);
+      if (name === occupied) throw Error("occupied");
+    },
+    publish: async item => {
+      events.push("publish " + item.name);
+      if (item.name === writeError) throw Error("uncertain write");
+    },
+    assertPublished: async item => {
+      events.push("receipt " + item.name);
+      if (item.name === receiptError) throw Error("unverified receipt");
+    },
+  };
+  const recheck = async () => events.push("recheck");
+  return { events, registryApi, recheck };
+}
+
+test("the complete inventory is checked before core and then server publication", async () => {
+  const [core, server] = pair();
+  const { events, registryApi, recheck } = callsForRelease();
+  await publishInitialAppPair([core, server], registryApi, recheck);
+  assert.deepEqual(events, [
+    "credential", "absent " + core.name, "absent " + server.name,
+    "recheck", "publish " + core.name, "receipt " + core.name,
+    "recheck", "publish " + server.name, "receipt " + server.name,
+  ]);
+});
+
+test("an occupied or mislinked package stops all writes", async () => {
+  const artifacts = pair();
+  const { events, registryApi, recheck } = callsForRelease({ occupied: artifacts[1].name });
+  await assert.rejects(publishInitialAppPair(artifacts, registryApi, recheck), /occupied/);
+  assert.equal(events.length, 3);
+  artifacts[1].metadata.repository.url = "https://github.com/vxture/another-repository";
+  await assert.rejects(publishInitialAppPair(artifacts, registryApi, recheck), /reviewed private FW source/);
+  assert.equal(events.length, 3);
+});
+
+test("an uncertain core write, failed core receipt or source drift stops server publication", async () => {
+  const artifacts = pair();
+  const [core] = artifacts;
+  for (const option of [{ writeError: core.name }, { receiptError: core.name }, {}]) {
+    const { events, registryApi, recheck } = callsForRelease(option);
+    const checkForDrift = async () => {
+      await recheck();
+      if (events.includes("receipt " + core.name)) throw Error("source drift");
+    };
+    await assert.rejects(publishInitialAppPair(artifacts, registryApi, checkForDrift));
+    assert.deepEqual(events.filter(event => event.startsWith("publish ")), ["publish " + core.name]);
+  }
+});
+
+test("registry commands are restricted and post-write receipts must prove private immutable bytes", async () => {
+  const [artifact] = pair();
+  const { file, bytes, name } = artifact;
+  const integrity = "sha512-" + createHash("sha512").update(bytes).digest("base64");
+  const directory = await mkdtemp(join(tmpdir(), "fw-app-rc-registry-test-"));
+  let metadataStatus = 404;
+  let privacyStatus = 401;
+  let visibility = "private";
+  let registryIntegrity = integrity;
+  let scopes = "read:packages, write:packages";
+  let npmError = "E404";
+  let latest;
+  let wrote = false;
+  const request = async (url, options) => {
+    if (url instanceof URL) {
+      assert.equal(options.headers, undefined);
+      assert.equal(options.redirect, "manual");
+      return new Response(null, { status: privacyStatus });
+    }
+    assert.equal(options.headers.Authorization, "Bearer package-fixture");
+    if (url.endsWith("/user")) return Response.json({ id: owner }, { headers: { "x-oauth-scopes": scopes } });
+    if (url.endsWith("/fw-release-control-canary")) {
+      return Response.json({ visibility: "private", repository: { full_name: source } });
+    }
+    assert.ok(url.endsWith("/app-framework"));
+    return metadataStatus === 200
+      ? Response.json({ name: "app-framework", visibility, repository: { full_name: source }, version_count: 1 })
+      : Response.json({ message: "Not Found" }, { status: metadataStatus });
+  };
+  function run(executable, args, options) {
+    assert.equal(executable, "npm");
+    assert.equal(args.at(-1), "--registry=" + registry);
+    assert.deepEqual(Object.keys(options.env).sort(), [
+      "HOME", "NODE_AUTH_TOKEN", "PATH", "npm_config_cache", "npm_config_fetch_retries",
+      "npm_config_globalconfig", "npm_config_userconfig",
+    ]);
+    if (args[0] === "publish") {
+      assert.deepEqual(args.slice(1, -2), ["./" + file, "--ignore-scripts", "--tag=rc", "--access=restricted"]);
+      wrote = true;
+      return "{}";
+    }
+    if (args[2] === "versions") {
+      throw Object.assign(Error("fixture"), { status: 1, stdout: JSON.stringify({ error: { code: npmError } }) });
+    }
+    assert.equal(args[1], name + "@" + version);
+    const info = {
+      dist: { integrity: registryIntegrity, tarball: registry + "/download/fixture" },
+      "dist-tags": { rc: version, latest },
+    };
+    return JSON.stringify(info[args[2]]);
+  }
+  try {
+    const api = createRegistryApi(directory, "package-fixture", { request, run });
+    await api.assertCredential();
+    scopes = "repo, write:packages";
+    await assert.rejects(api.assertCredential());
+    await api.assertNameAbsent(name);
+    npmError = "E403";
+    await assert.rejects(api.assertNameAbsent(name));
+    metadataStatus = 403;
+    await assert.rejects(api.assertNameAbsent(name));
+    await api.publish(artifact);
+    assert.equal(wrote, true);
+    assert.deepEqual(await readFile(join(directory, file)), bytes);
+    metadataStatus = 200;
+    await api.assertPublished(artifact);
+    visibility = "public";
+    await assert.rejects(api.assertPublished(artifact));
+    visibility = "private";
+    registryIntegrity = "wrong";
+    await assert.rejects(api.assertPublished(artifact));
+    registryIntegrity = integrity;
+    latest = version;
+    await assert.rejects(api.assertPublished(artifact));
+    latest = undefined;
+    privacyStatus = 200;
+    await assert.rejects(api.assertPublished(artifact));
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("only the manual write step receives the package token", async () => {
+  const workflow = await readFile(new URL("../.github/workflows/publish-app-rc.yml", import.meta.url), "utf8");
+  const [dryRun, publish] = workflow.split("      - name: Publish and verify");
+  assert.match(dryRun, /default: false/);
+  assert.match(dryRun, /environment: package-release/);
+  assert.match(dryRun, /--verify-only/);
+  assert.doesNotMatch(dryRun, /FW_APP_RC_PACKAGES_TOKEN/);
+  assert.match(publish, /if: inputs.publish/);
+  assert.match(publish, /secrets\.FW_APP_RC_PACKAGES_TOKEN/);
+  assert.match(publish, /--publish/);
+  assert.doesNotMatch(workflow, /packages: write|upload-artifact|pull_request/);
+});

@@ -117,19 +117,25 @@ export async function verifyAppRc(text, requestDigest, token, request = fetch) {
   verifyAcceptance(input, acceptance, evidence);
   assert.equal(Object.keys(packages).length, manifest.artifacts.length);
   assert.ok(manifest.artifacts.every(item => Object.hasOwn(packages, item.file)));
-  await verifyAppRcPackages(input, manifest, async name => ({
-    ...packages[name], bytes: Buffer.from(packages[name].bytes, "base64"),
-  }));
-  const [after, ciAfter, prepareAfter, acceptAfter] = await Promise.all([
-    get("/commits/main"), get(`/actions/runs/${input.ciRunId}`),
-    get(`/actions/runs/${input.prepareRunId}`), get(`/actions/runs/${input.acceptanceRunId}`),
-  ]);
-  assert.equal(after.sha, input.sourceSha, "FW main moved during verification");
-  for (const [latest, attempt] of [[ciAfter, input.ciRunAttempt], [prepareAfter, input.prepareRunAttempt],
-    [acceptAfter, input.acceptanceRunAttempt]]) {
-    assert.equal(latest.run_attempt, attempt, "Evidence was rerun during verification");
-    assert.equal(latest.conclusion, "success");
+  const archives = new Map(manifest.artifacts.map(({ file }) => [file, {
+    metadata: packages[file].metadata, bytes: Buffer.from(packages[file].bytes, "base64"),
+  }]));
+  await verifyAppRcPackages(input, manifest, name => archives.get(name));
+  async function recheck() {
+    const [after, ciAfter, prepareAfter, acceptAfter] = await Promise.all([
+      get("/commits/main"), get(`/actions/runs/${input.ciRunId}`),
+      get(`/actions/runs/${input.prepareRunId}`), get(`/actions/runs/${input.acceptanceRunId}`),
+    ]);
+    assert.equal(after.sha, input.sourceSha, "FW main moved during verification");
+    for (const [latest, attempt] of [[ciAfter, input.ciRunAttempt], [prepareAfter, input.prepareRunAttempt],
+      [acceptAfter, input.acceptanceRunAttempt]]) {
+      assert.equal(latest.run_attempt, attempt, "Evidence was rerun during verification");
+      assert.equal(latest.conclusion, "success");
+    }
   }
+  await recheck();
+  const artifacts = manifest.artifacts.map(item => ({ ...item, ...archives.get(item.file) }));
+  return { artifacts, recheck };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
