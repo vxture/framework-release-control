@@ -147,7 +147,7 @@ test("registry commands are restricted and post-write receipts must prove privat
     assert.ok(url.endsWith("/app-framework"));
     return metadataStatus === 200
       ? Response.json({ name: "app-framework", visibility, repository: { full_name: source }, version_count: 1 })
-      : Response.json({ message: "Not Found" }, { status: metadataStatus });
+      : Response.json({ message: "Package not found.", status: String(metadataStatus) }, { status: metadataStatus });
   };
   function run(executable, args, options) {
     assert.equal(executable, "npm");
@@ -160,6 +160,9 @@ test("registry commands are restricted and post-write receipts must prove privat
       assert.deepEqual(args.slice(1, -2), ["./" + file, "--ignore-scripts", "--tag=rc", "--access=restricted"]);
       wrote = true;
       return "{}";
+    }
+    if (args[1] === "@vxturestudio/fw-release-control-canary@0.0.1-rc.0" && args[2] === "version") {
+      return JSON.stringify("0.0.1-rc.0");
     }
     if (args[2] === "versions") {
       throw Object.assign(Error("fixture"), { status: 1, stdout: JSON.stringify({ error: { code: npmError } }) });
@@ -177,10 +180,15 @@ test("registry commands are restricted and post-write receipts must prove privat
     scopes = "repo, write:packages";
     await assert.rejects(api.assertCredential());
     await api.assertNameAbsent(name);
-    npmError = "E403";
-    await assert.rejects(api.assertNameAbsent(name));
-    metadataStatus = 403;
-    await assert.rejects(api.assertNameAbsent(name));
+    for (const code of ["E401", "E403", "ENOTFOUND"]) {
+      npmError = code;
+      await assert.rejects(api.assertNameAbsent(name));
+    }
+    npmError = "E404";
+    for (const status of [200, 401, 403, 503]) {
+      metadataStatus = status;
+      await assert.rejects(api.assertNameAbsent(name));
+    }
     await api.publish(artifact);
     assert.equal(wrote, true);
     assert.deepEqual(await readFile(join(directory, file)), bytes);
