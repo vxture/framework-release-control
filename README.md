@@ -19,4 +19,10 @@ It requires an exact merged FW main commit, its successful CI and preparation
 runs, the approved archive digest and an acceptance-bound pair of tarballs.
 FW review workflow artifacts are rejected. The validator runs in tests and
 is available for wiring into an approved release workflow.
+
+The registry canary workflow uses a separate approval environment. After
+approval, its short-lived package credential creates a private synthetic
+package and verifies the package visibility and registry integrity. A separate
+job with the control repository's workflow token checks that it cannot add
+a version. The canary has no Framework code or dependencies.
 Release approval and artifact verification for Vxture Framework

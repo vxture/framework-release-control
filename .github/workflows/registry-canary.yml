@@ -1,0 +1,46 @@
+name: registry-canary
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+concurrency:
+  group: registry-canary
+  cancel-in-progress: false
+
+jobs:
+  publish-private-canary:
+    if: github.ref == 'refs/heads/main' && github.ref_protected
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: registry-canary
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+      - env:
+          NODE_AUTH_TOKEN: ${{ secrets.FW_CANARY_PACKAGES_TOKEN }}
+        run: node scripts/registry-canary.mjs publish
+
+  deny-control-token:
+    needs: publish-private-canary
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+      - env:
+          NODE_AUTH_TOKEN: ${{ github.token }}
+        run: node scripts/registry-canary.mjs expect-denial
