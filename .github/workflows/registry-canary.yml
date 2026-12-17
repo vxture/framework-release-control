@@ -2,6 +2,11 @@ name: registry-canary
 
 on:
   workflow_dispatch:
+    inputs:
+      existing_canary:
+        description: Check denial against an already verified private canary
+        type: boolean
+        default: false
 
 permissions: {}
 concurrency:
@@ -10,7 +15,7 @@ concurrency:
 
 jobs:
   publish-private-canary:
-    if: github.ref == 'refs/heads/main' && github.ref_protected
+    if: github.ref == 'refs/heads/main' && github.ref_protected && !inputs.existing_canary
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     environment: registry-canary
@@ -29,6 +34,10 @@ jobs:
 
   deny-control-token:
     needs: publish-private-canary
+    if: >-
+      ${{ !cancelled() && github.ref == 'refs/heads/main' && github.ref_protected &&
+          (needs.publish-private-canary.result == 'success' ||
+           (inputs.existing_canary && needs.publish-private-canary.result == 'skipped')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
