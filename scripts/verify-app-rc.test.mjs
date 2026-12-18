@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
-import { verifyAppRc, verifyFrameworkRc } from "./verify-app-rc.mjs";
+import { verifyAppRc, verifyFrameworkArchive, verifyFrameworkRc } from "./verify-app-rc.mjs";
+import { stableCategories } from "./rc-pairs.mjs";
 
 const sourceSha = "a".repeat(40), prHeadSha = "b".repeat(40), version = "1.0.0-rc.0";
 const evidenceNames = ["frameworkImplementation", "packedConsumers", "productIsolation", "browserServerBoundary", "candidateHostAcceptance"];
@@ -18,8 +19,13 @@ const designSystem = "18.0.0-rc.0";
 const python = process.platform === "win32" ? "python" : "python3";
 
 function fixtureArchive({ badEvidence = false, extra = false, selection = "app", changedCandidate = false } = {}) {
-  const source = { ...acceptance, selection };
-  const release = { ...manifest, selection };
+  const stable = selection === "all";
+  const names = stable ? stableCategories : evidenceNames;
+  const source = { ...acceptance, selection, channel: stable ? "stable" : "rc",
+    deferredAcceptance: stable ? [] : acceptance.deferredAcceptance,
+    acceptance: Object.fromEntries(names.map((name, index) => [name, { status: "passed",
+      artifacts: [{ path: `output/release/acceptance/evidence-${index}.json`, sha256: digest(name) }] }])) };
+  const release = { ...manifest, selection, channel: source.channel };
   const result = spawnSync(python, ["-c", `
 import hashlib, io, json, sys, tarfile, zipfile
 data = json.load(sys.stdin)
@@ -27,8 +33,9 @@ release = data["manifest"]
 release["artifacts"] = []
 output = io.BytesIO()
 with zipfile.ZipFile(output, "w") as archive:
-    for suffix in ("", "-server"):
-        name = "@vxturestudio/" + release["selection"] + "-framework" + suffix
+    groups = ("app", "ai") if release["selection"] == "all" else (release["selection"],)
+    for group, suffix in ((group, suffix) for group in groups for suffix in ("", "-server")):
+        name = "@vxturestudio/" + group + "-framework" + suffix
         version = data["version"]
         metadata = {"name": name, "version": version, "private": False,
                     "publishConfig": {"registry": "https://npm.pkg.github.com"}}
@@ -47,7 +54,7 @@ with zipfile.ZipFile(output, "w") as archive:
         file = name[1:].replace("/", "-") + "-" + version + ".tgz"
         archive.writestr(file, payload)
         release["artifacts"].append(dict(name=name, version=version, file=file, sha256=hashlib.sha256(payload).hexdigest()))
-    if release["selection"] == "ai":
+    if release["selection"] in ("ai", "all"):
         candidate = dict(
             frameworkSha=release["sourceSha"], productSha=data["productSha"],
             scope="synthetic-host-not-production",
@@ -58,8 +65,15 @@ with zipfile.ZipFile(output, "w") as archive:
             candidate["result"]["packages"][0]["sha256"] = "0" * 64
         payload = json.dumps(candidate).encode()
         file = "acceptance/candidate-host-ai.json"
+        category = "candidateHostAcceptance"
+        if release["selection"] == "all":
+            candidate = dict(frameworkSha=release["sourceSha"], productSha=data["productSha"],
+                             designSystem=data["designSystem"], passed=True, packages=candidate["result"]["packages"])
+            payload = json.dumps(candidate).encode()
+            file = "acceptance/stable-consumer.json"
+            category = "packedConsumers"
         archive.writestr(file, payload)
-        data["acceptance"]["acceptance"]["candidateHostAcceptance"]["artifacts"].append(
+        data["acceptance"]["acceptance"][category]["artifacts"].append(
             dict(path="output/release/" + file, sha256=hashlib.sha256(payload).hexdigest()))
         serialized = json.dumps(data["acceptance"], separators=(",", ":")).encode()
         release["acceptanceDigest"] = hashlib.sha256(serialized).hexdigest()
@@ -71,9 +85,11 @@ with zipfile.ZipFile(output, "w") as archive:
     if data["extra"]:
         archive.writestr("private-log.txt", "outside release inventory")
 sys.stdout.buffer.write(output.getvalue())
-`], { input: JSON.stringify({ acceptance: source, evidenceNames, manifest: release, version, designSystem, badEvidence, extra, changedCandidate, productSha: "d".repeat(40) }) });
+`], { input: JSON.stringify({ acceptance: source, evidenceNames: names, manifest: release,
+    version: stable ? "1.0.0" : version, designSystem: stable ? "18.0.0" : designSystem,
+    badEvidence, extra, changedCandidate, productSha: "d".repeat(40) }) });
   assert.equal(result.status, 0, String(result.stderr));
-  if (selection === "ai") return { bytes: result.stdout, digest: String(result.stderr).trim() };
+  if (selection !== "app") return { bytes: result.stdout, digest: String(result.stderr).trim() };
   return result.stdout;
 }
 
@@ -82,7 +98,9 @@ function mock(archive, { drift = false, selection = "app", digestOfAcceptance = 
     acceptanceDigest: digestOfAcceptance, ciRunId: 11, ciRunAttempt: 1, prepareRunId: 12, prepareRunAttempt: 1,
     acceptanceRunId: 13, acceptanceRunAttempt: 1, artifactId: 14 };
   if (selection === "ai") Object.assign(input, { selection, productSha });
-  const prepareJob = "prepare-" + (wrongPreparation ? "app" : selection) + "-rc";
+  const stable = selection === "all";
+  if (stable) Object.assign(input, { selection, channel: "stable", productSha, version: "1.0.0", designSystem: "18.0.0" });
+  const prepareJob = stable && !wrongPreparation ? "prepare-stable" : "prepare-" + (wrongPreparation ? "app" : selection) + "-rc";
   const repo = { full_name: "VXTURESTUDIO/vxture-framework" };
   const owner = { type: "User", id: 163819449 };
   const pull = { number: 1, state: "closed", merged: true, merge_commit_sha: sourceSha, head: { sha: prHeadSha },
@@ -91,14 +109,14 @@ function mock(archive, { drift = false, selection = "app", digestOfAcceptance = 
   const runs = {
     11: ["ci.yml", "push", "quality-gate"],
     12: [prepareJob + ".yml", "workflow_dispatch", prepareJob],
-    13: ["rc-validation.yml", "workflow_dispatch", "acceptance"],
+    13: stable ? ["pl-final-validation.yml", "workflow_dispatch", "stable-acceptance"] : ["rc-validation.yml", "workflow_dispatch", "acceptance"],
   };
   const fixture = {
     "": { ...repo, private: true, default_branch: "main" },
     [`/commits/${sourceSha}/pulls?per_page=100`]: [pull],
     "/pulls/1": pull,
     "/pulls/1/reviews?per_page=100": [],
-    "/actions/artifacts/14": { id: 14, name: "fw-" + selection + "-rc-" + sourceSha, size_in_bytes: archive.length,
+    "/actions/artifacts/14": { id: 14, name: (stable ? "fw-stable-" : "fw-" + selection + "-rc-") + sourceSha, size_in_bytes: archive.length,
       digest: "sha256:" + input.archiveSha256, expired: false, workflow_run: { id: 12, head_sha: sourceSha } },
   };
   for (const [id, [path, event, name]] of Object.entries(runs)) {
@@ -134,6 +152,19 @@ test("checks exact approval, private evidence and both packaged files", async ()
   const { text, fetch } = mock(fixtureArchive());
   await verifyAppRc(text, digest(text), "fixture-token", fetch);
   await assert.rejects(verifyAppRc(text + " ", digest(text), "fixture-token", fetch), /approval does not match/);
+});
+
+test("stable accepts four exact consumer tarballs and refuses changed evidence or RC provenance", async () => {
+  const verify = (archive, options = {}) => {
+    const { text, fetch } = mock(archive.bytes, { selection: "all", digestOfAcceptance: archive.digest, ...options });
+    return verifyFrameworkArchive("all", text, digest(text), "fixture-token", fetch);
+  };
+  const archive = fixtureArchive({ selection: "all" });
+  assert.equal((await verify(archive)).artifacts.length, 4);
+  await assert.rejects(verify(archive, { wrongPreparation: true }));
+  await assert.rejects(verify(archive, { productSha: "0".repeat(40) }));
+  await assert.rejects(verify(fixtureArchive({ selection: "all", changedCandidate: true })));
+  await assert.rejects(verify(fixtureArchive({ selection: "all", badEvidence: true })));
 });
 
 test("rejects stale source, extra files and a changed evidence payload", async () => {

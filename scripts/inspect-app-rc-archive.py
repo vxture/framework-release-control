@@ -17,7 +17,7 @@ MAX_JSON = 1024 * 1024
 MANIFEST = "manifest.json"
 ACCEPTANCE = "acceptance.json"
 AI_CANDIDATE = "acceptance/candidate-host-ai.json"
-EVIDENCE_FILE = re.compile(r"acceptance/[A-Za-z0-9_.-]+")
+EVIDENCE_FILE = re.compile(r"acceptance/[A-Za-z0-9][A-Za-z0-9_.-]*")
 
 
 def require(condition):
@@ -47,9 +47,10 @@ def package_metadata(payload):
 
 
 def inspect(payload, selection):
-    require(selection in ("app", "ai"))
+    require(selection in ("app", "ai", "all"))
+    group, suffix, package_count = ("(?:app|ai)", "", 4) if selection == "all" else (selection, r"-rc\.\d+", 2)
     release_file = re.compile(
-        rf"vxturestudio-{selection}-framework(?:-server)?-\d+\.\d+\.\d+-rc\.\d+\.tgz", re.ASCII
+        rf"vxturestudio-{group}-framework(?:-server)?-\d+\.\d+\.\d+{suffix}\.tgz", re.ASCII
     )
     require(len(payload) <= MAX_ZIP)
     documents = {}
@@ -73,7 +74,7 @@ def inspect(payload, selection):
             elif EVIDENCE_FILE.fullmatch(name):
                 contents = archive.read(item)
                 evidence["output/release/" + name] = hashlib.sha256(contents).hexdigest()
-                if selection == "ai" and name == AI_CANDIDATE:
+                if (selection == "ai" and name == AI_CANDIDATE) or (selection == "all" and name == "acceptance/stable-consumer.json"):
                     require(item.file_size <= MAX_JSON)
                     candidate = json.loads(contents)
             elif release_file.fullmatch(name):
@@ -81,7 +82,7 @@ def inspect(payload, selection):
                 packages[name] = {"bytes": base64.b64encode(packed).decode("ascii"), "metadata": package_metadata(packed)}
             else:
                 raise ValueError("Unexpected App RC archive entry")
-    require(documents.keys() == {MANIFEST, ACCEPTANCE} and len(packages) == 2)
+    require(documents.keys() == {MANIFEST, ACCEPTANCE} and len(packages) == package_count)
     return {"manifest": documents[MANIFEST], "acceptance": documents[ACCEPTANCE],
             "evidence": evidence, "packages": packages, "candidate": candidate}
 

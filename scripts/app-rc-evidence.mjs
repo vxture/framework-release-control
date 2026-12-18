@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { rcPair } from "./rc-pairs.mjs";
+import { releaseScope } from "./rc-pairs.mjs";
 
 const ownerId = 163819449;
 const sourceRepo = "vxturestudio/vxture-framework";
 const sha = /^[a-f0-9]{40}$/;
 const hash = /^[a-f0-9]{64}$/;
 const rc = /^(?!0\.0\.0-)(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-rc\.(0|[1-9][0-9]*)$/;
+const stable = /^(?!0\.0\.0$)(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/;
 const id = value => Number.isSafeInteger(value) && value > 0;
 const exactRepo = repo => repo?.full_name?.toLowerCase() === sourceRepo;
 const sha256 = value => createHash("sha256").update(value).digest("hex");
@@ -29,10 +30,11 @@ function exactRun(run, expected, sourceSha) {
 
 /** Validate trusted API responses and the approved archive bytes before unpacking. */
 export function verifyAppRcSource(request, { main, pulls, pull, reviews, ci, prepare, acceptanceRun, artifact, bytes }, selection = "app") {
-  const { prepareJob } = rcPair(selection);
+  const { prepareJob } = releaseScope(selection);
+  const stableRelease = selection === "all";
   assert.match(request.sourceSha, sha);
   assert.match(request.prHeadSha, sha);
-  assert.match(request.version, rc);
+  assert.match(request.version, stableRelease ? stable : rc);
   assert.match(request.archiveSha256, hash);
   assert.ok(id(request.artifactId));
   assert.equal(main.sha, request.sourceSha, "FW main changed");
@@ -64,9 +66,10 @@ export function verifyAppRcSource(request, { main, pulls, pull, reviews, ci, pre
   exactRun(prepare, { id: request.prepareRunId, attempt: request.prepareRunAttempt,
     path: `.github/workflows/${prepareJob}.yml`, event: "workflow_dispatch", job: prepareJob }, request.sourceSha);
   exactRun(acceptanceRun, { id: request.acceptanceRunId, attempt: request.acceptanceRunAttempt,
-    path: ".github/workflows/rc-validation.yml", event: "workflow_dispatch", job: "acceptance" }, request.sourceSha);
+    path: stableRelease ? ".github/workflows/pl-final-validation.yml" : ".github/workflows/rc-validation.yml",
+    event: "workflow_dispatch", job: stableRelease ? "stable-acceptance" : "acceptance" }, request.sourceSha);
   assert.equal(artifact.id, request.artifactId);
-  assert.equal(artifact.name, `fw-${selection}-rc-${request.sourceSha}`);
+  assert.equal(artifact.name, stableRelease ? `fw-stable-${request.sourceSha}` : `fw-${selection}-rc-${request.sourceSha}`);
   assert.equal(artifact.workflow_run?.id, prepare.id);
   assert.equal(artifact.workflow_run.head_sha, request.sourceSha);
   assert.equal(artifact.expired, false);
@@ -77,14 +80,16 @@ export function verifyAppRcSource(request, { main, pulls, pull, reviews, ci, pre
 
 /** Verify a release-format manifest and both archive inventories before any write. */
 export async function verifyAppRcPackages(request, manifest, readPackage, selection = "app") {
-  const { names } = rcPair(selection);
+  const { names } = releaseScope(selection);
+  const channel = selection === "all" ? "stable" : "rc";
+  const versionPattern = channel === "stable" ? stable : rc;
   assert.match(request.sourceSha, sha);
-  assert.match(request.version, rc);
+  assert.match(request.version, versionPattern);
   assert.match(request.acceptanceDigest, hash);
   assert.equal(manifest.schemaVersion, 1);
   assert.notEqual(manifest.eligibleForPublication, false, "Review bundles cannot publish");
   assert.equal(manifest.sourceSha, request.sourceSha);
-  assert.equal(manifest.channel, "rc");
+  assert.equal(manifest.channel, channel);
   assert.equal(manifest.selection, selection);
   assert.equal(manifest.acceptanceDigest, request.acceptanceDigest);
   assert.ok(id(request.acceptanceRunId));
@@ -101,11 +106,12 @@ export async function verifyAppRcPackages(request, manifest, readPackage, select
     assert.equal(metadata.private, false);
     assert.deepEqual(metadata.publishConfig, { registry: "https://npm.pkg.github.com" });
     const internal = Object.entries(metadata.dependencies ?? {}).filter(([name]) => name.startsWith("@vxturestudio/"));
-    assert.deepEqual(internal, release.name === names[1] ? [[names[0], request.version]] : []);
+    const isServer = release.name.endsWith("-server");
+    assert.deepEqual(internal, isServer ? [[release.name.slice(0, -7), request.version]] : []);
     assert.ok(!Object.values({ ...metadata.dependencies, ...metadata.peerDependencies }).some(
       version => typeof version !== "string" || /^(workspace|file|link):/.test(version)), "Unresolved local dependency");
-    if (release.name === names[0]) {
-      assert.match(request.designSystem, rc);
+    if (!isServer) {
+      assert.match(request.designSystem, versionPattern);
       assert.equal(metadata.peerDependencies?.["@vxture/design-system"], request.designSystem);
     }
   }

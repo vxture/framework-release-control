@@ -5,6 +5,18 @@ const pairs = {
   ai: ["packages/ai-framework", "packages/ai-framework-server"],
 };
 
+export const stableCategories = Object.freeze([
+  "frameworkImplementation", "packedConsumers", "productIsolation", "browserServerBoundary",
+  "figmaParity", "vxtplAcceptance", "realPlatformAcceptance", "userVisualAcceptance",
+]);
+
+export function releaseScope(selection) {
+  if (selection !== "all") return rcPair(selection);
+  const app = rcPair("app"), ai = rcPair("ai");
+  return { selection, names: [...app.names, ...ai.names], directories: [...app.directories, ...ai.directories],
+    prepareJob: "prepare-stable", publishJob: "publish-stable", label: "Framework stable" };
+}
+
 export function rcPair(selection) {
   assert.ok(Object.hasOwn(pairs, selection), "Unknown Framework RC pair");
   return {

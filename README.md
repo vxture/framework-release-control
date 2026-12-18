@@ -68,3 +68,18 @@ recorded during the product acceptance. The workflow defaults to verify-only
 and requires the maintainer's native approval. A separately approved
 write run uses its own `FW_AI_RC_PACKAGES_TOKEN`. An uncertain or partial
 write stops for registry reconciliation.
+
+## Stable release
+
+`publish-stable` defaults to approval-gated verification of all four private
+packages. `FW_STABLE_REQUEST` adds `channel: "stable"`, `selection: "all"`
+and accepted `productSha` to the RC provenance fields. The request names the
+exact `prepare-stable` archive and same-source `stable-acceptance` run. The
+archive includes all eight acceptance categories and a consumer record binding
+the product, DS and each tarball.
+
+A separately approved write uses `FW_STABLE_PACKAGES_TOKEN` only in the write
+step. All destinations must already contain private Framework RCs and have no
+`latest` tag or target stable version. Each core precedes its server. The
+workflow checks immutable bytes, privacy, `latest` and the retained `rc` tag.
+Reconcile all four package records after a partial or uncertain write.

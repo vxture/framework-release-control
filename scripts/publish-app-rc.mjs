@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { pathToFileURL } from "node:url";
-import { rcPair } from "./rc-pairs.mjs";
+import { rcPair, releaseScope } from "./rc-pairs.mjs";
 import { verifyFrameworkRc } from "./verify-app-rc.mjs";
 import { assertInitialRcPair, publishToRegistry } from "./registry-app-rc.mjs";
 
@@ -8,7 +8,9 @@ const repo = "vxture/framework-release-control";
 const maintainer = "163819449";
 
 export async function assertApprovedPublication(env, request = fetch, selection = "app") {
-  const workflow = ".github/workflows/" + rcPair(selection).publishJob + ".yml";
+  const scope = releaseScope(selection);
+  const workflow = ".github/workflows/" + scope.publishJob + ".yml";
+  if (selection === "all") assert.equal(env.GITHUB_JOB, scope.publishJob);
   assert.equal(env.GITHUB_ACTIONS, "true");
   assert.equal(env.GITHUB_REPOSITORY, repo);
   assert.equal(env.GITHUB_REF, "refs/heads/main");
