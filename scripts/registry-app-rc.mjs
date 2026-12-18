@@ -4,20 +4,25 @@ import { createHash } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { rcPair } from "./rc-pairs.mjs";
+import { rcPair, releaseScope } from "./rc-pairs.mjs";
 
 const org = "VXTURESTUDIO";
 const registry = "https://npm.pkg.github.com";
 const sourceRepo = org + "/vxture-framework";
 
-export function assertInitialRcPair(artifacts, selection) {
-  const { names, directories } = rcPair(selection);
+export function assertPackageSource(artifacts, selection) {
+  const { names, directories } = releaseScope(selection);
   assert.deepEqual(artifacts.map(item => item.name), names);
   for (const [index, { metadata }] of artifacts.entries()) {
     assert.deepEqual(metadata.repository, {
       type: "git", url: "https://github.com/" + sourceRepo + ".git", directory: directories[index],
-    }, "RC packages must link to the reviewed private FW source");
+    }, "Packages must link to the reviewed private FW source");
   }
+}
+
+export function assertInitialRcPair(artifacts, selection) {
+  rcPair(selection);
+  assertPackageSource(artifacts, selection);
 }
 
 export async function publishInitialRcPair(artifacts, registryApi, recheck, report, selection) {
@@ -85,11 +90,31 @@ export function createRegistryApi(directory, token, { request = fetch, run = exe
         }
       }, "Registry must confirm the package name is absent");
     },
-    async publish({ file, bytes }) {
-      await writeFile(join(directory, file), bytes, { mode: 0o600, flag: "wx" });
-      npm(["publish", "./" + file, "--ignore-scripts", "--tag=rc", "--access=restricted"]);
+    async assertStableDestination({ name, version }) {
+      const slug = name.split("/")[1];
+      const response = await metadata(slug);
+      assert.ok(response.ok, "Expected existing private RC package");
+      const pkg = await response.json();
+      assert.equal(pkg.name, slug);
+      assert.equal(pkg.visibility, "private");
+      assert.equal(pkg.repository?.full_name?.toLowerCase(), sourceRepo.toLowerCase());
+      const firstRc = "1.0.0-rc.0";
+      const tags = npm(["view", name + "@" + firstRc, "dist-tags"]);
+      assert.equal(tags.rc, firstRc);
+      assert.equal(tags.latest, undefined, "A stable release requires a separately reviewed upgrade path");
+      assert.equal(pkg.version_count, 1, "Existing package versions require reconciliation before the first stable release");
+      assert.throws(() => npm(["view", name + "@" + version, "version"]), error => {
+        if (error.status !== 1) return false;
+        try { return JSON.parse(error.stdout).error?.code === "E404"; }
+        catch { return false; }
+      }, "Registry must confirm the stable version is absent");
+      return { rc: tags.rc, versionCount: pkg.version_count };
     },
-    async assertPublished({ name, version, bytes }) {
+    async publish({ file, bytes }, tag = "rc") {
+      await writeFile(join(directory, file), bytes, { mode: 0o600, flag: "wx" });
+      npm(["publish", "./" + file, "--ignore-scripts", "--tag=" + tag, "--access=restricted"]);
+    },
+    async assertPublished({ name, version, bytes }, previous) {
       const slug = name.split("/")[1];
       const response = await metadata(slug);
       assert.ok(response.ok);
@@ -97,12 +122,13 @@ export function createRegistryApi(directory, token, { request = fetch, run = exe
       assert.equal(pkg.name, slug);
       assert.equal(pkg.visibility, "private");
       assert.equal(pkg.repository?.full_name?.toLowerCase(), sourceRepo.toLowerCase());
-      assert.equal(pkg.version_count, 1);
+      assert.equal(pkg.version_count, previous ? previous.versionCount + 1 : 1);
       const dist = npm(["view", name + "@" + version, "dist"]);
       assert.equal(dist.integrity, "sha512-" + createHash("sha512").update(bytes).digest("base64"));
       const tags = npm(["view", name + "@" + version, "dist-tags"]);
-      assert.equal(tags.rc, version);
-      assert.notEqual(tags.latest, version);
+      assert.equal(tags.rc, previous ? previous.rc : version);
+      if (previous) assert.equal(tags.latest, version);
+      else assert.notEqual(tags.latest, version);
       const url = new URL(dist.tarball);
       assert.equal(url.origin, registry);
       assert.ok(!url.username && !url.password);
@@ -113,6 +139,18 @@ export function createRegistryApi(directory, token, { request = fetch, run = exe
   };
 }
 
+export async function publishFirstStableCohort(artifacts, registryApi, recheck) {
+  assertPackageSource(artifacts, "all");
+  await registryApi.assertCredential();
+  const targets = await Promise.all(artifacts.map(item => registryApi.assertStableDestination(item)));
+  for (const [index, artifact] of artifacts.entries()) {
+    await recheck();
+    assert.deepEqual(await registryApi.assertStableDestination(artifact), targets[index]);
+    await registryApi.publish(artifact, "latest");
+    await registryApi.assertPublished(artifact, targets[index]);
+  }
+}
+
 export async function publishToRegistry(artifacts, token, recheck, selection = "app") {
   assert.ok(token, "The approved environment must provide a dedicated package credential");
   const directory = await mkdtemp(join(tmpdir(), "fw-rc-publish-"));
@@ -120,7 +158,9 @@ export async function publishToRegistry(artifacts, token, recheck, selection = "
     await writeFile(join(directory, ".npmrc"),
       "@vxturestudio:registry=https://npm.pkg.github.com\n//npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}\n",
       { mode: 0o600, flag: "wx" });
-    await publishInitialRcPair(artifacts, createRegistryApi(directory, token), recheck, message => console.log(message), selection);
+    const registryApi = createRegistryApi(directory, token);
+    if (selection === "all") await publishFirstStableCohort(artifacts, registryApi, recheck);
+    else await publishInitialRcPair(artifacts, registryApi, recheck, message => console.log(message), selection);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

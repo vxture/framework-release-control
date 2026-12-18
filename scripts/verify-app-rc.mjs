@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { rcPair } from "./rc-pairs.mjs";
+import { releaseScope, stableCategories } from "./rc-pairs.mjs";
 import { verifyAppRcPackages, verifyAppRcSource } from "./app-rc-evidence.mjs";
 
 const source = "VXTURESTUDIO/vxture-framework";
@@ -23,6 +23,10 @@ function approvedRequest(text, approvalDigest, selection) {
   if (selection === "ai") {
     assert.equal(request.selection, "ai");
     assert.match(request.productSha, sha);
+  } else if (selection === "all") {
+    assert.equal(request.selection, "all");
+    assert.equal(request.channel, "stable");
+    assert.match(request.productSha, sha);
   } else {
     assert.equal(request.selection ?? "app", "app");
   }
@@ -34,22 +38,24 @@ function approvedRequest(text, approvalDigest, selection) {
 }
 
 export function verifyAcceptance(request, acceptance, evidence, selection = "app") {
+  const stable = selection === "all";
+  const required = stable ? stableCategories : categories;
   assert.equal(acceptance.schemaVersion, 1);
   assert.equal(acceptance.sourceSha, request.sourceSha);
   assert.match(acceptance.sourceDigest, hash);
-  assert.equal(acceptance.channel, "rc");
+  assert.equal(acceptance.channel, stable ? "stable" : "rc");
   assert.equal(acceptance.selection, selection);
-  assert.deepEqual(acceptance.deferredAcceptance, deferred);
+  assert.deepEqual(acceptance.deferredAcceptance, stable ? [] : deferred);
   assert.equal(digest(JSON.stringify(acceptance)), request.acceptanceDigest);
-  assert.equal(Object.keys(acceptance.acceptance).length, categories.length);
-  assert.ok(categories.every(group => Object.hasOwn(acceptance.acceptance, group)));
+  assert.equal(Object.keys(acceptance.acceptance).length, required.length);
+  assert.ok(required.every(group => Object.hasOwn(acceptance.acceptance, group)));
   const files = new Set();
-  for (const group of categories) {
+  for (const group of required) {
     const entry = acceptance.acceptance[group];
     assert.equal(entry.status, "passed");
     assert.ok(Array.isArray(entry.artifacts) && entry.artifacts.length > 0);
     for (const file of entry.artifacts) {
-      assert.match(file.path, /^output\/release\/acceptance\/[A-Za-z0-9_.-]+$/);
+      assert.match(file.path, /^output\/release\/acceptance\/[A-Za-z0-9][A-Za-z0-9_.-]*$/);
       assert.match(file.sha256, hash);
       assert.ok(!files.has(file.path));
       files.add(file.path);
@@ -57,6 +63,16 @@ export function verifyAcceptance(request, acceptance, evidence, selection = "app
     }
   }
   assert.equal(Object.keys(evidence).length, files.size);
+}
+
+export function verifyStableConsumer(input, acceptance, manifest, candidate) {
+  assert.ok(acceptance.acceptance.packedConsumers.artifacts.some(
+    item => item.path === "output/release/acceptance/stable-consumer.json"));
+  assert.equal(candidate.frameworkSha, input.sourceSha);
+  assert.equal(candidate.productSha, input.productSha);
+  assert.equal(candidate.designSystem, input.designSystem);
+  assert.equal(candidate.passed, true);
+  assert.deepEqual(candidate.packages, manifest.artifacts.map(({ name, file, version, sha256 }) => ({ name, file, version, sha256 })));
 }
 
 export function verifyAiProductAcceptance(input, acceptance, manifest, candidate) {
@@ -81,8 +97,8 @@ function inspect(bytes, selection) {
   return JSON.parse(result.stdout);
 }
 
-export async function verifyFrameworkRc(selection, text, requestDigest, token, request = fetch) {
-  rcPair(selection);
+export async function verifyFrameworkArchive(selection, text, requestDigest, token, request = fetch) {
+  releaseScope(selection);
   const input = approvedRequest(text, requestDigest, selection);
   assert.ok(token);
   const api = (path, redirect = "error") => request(endpoint + path, {
@@ -137,6 +153,7 @@ export async function verifyFrameworkRc(selection, text, requestDigest, token, r
   const { manifest, acceptance, evidence, packages, candidate } = inspect(bytes, selection);
   verifyAcceptance(input, acceptance, evidence, selection);
   if (selection === 'ai') verifyAiProductAcceptance(input, acceptance, manifest, candidate);
+  if (selection === 'all') verifyStableConsumer(input, acceptance, manifest, candidate);
   assert.equal(Object.keys(packages).length, manifest.artifacts.length);
   assert.ok(manifest.artifacts.every(item => Object.hasOwn(packages, item.file)));
   const archives = new Map(manifest.artifacts.map(({ file }) => [file, {
@@ -158,6 +175,11 @@ export async function verifyFrameworkRc(selection, text, requestDigest, token, r
   await recheck();
   const artifacts = manifest.artifacts.map(item => ({ ...item, ...archives.get(item.file) }));
   return { artifacts, recheck };
+}
+
+export function verifyFrameworkRc(selection, text, requestDigest, token, request = fetch) {
+  assert.ok(["app", "ai"].includes(selection));
+  return verifyFrameworkArchive(selection, text, requestDigest, token, request);
 }
 
 export function verifyAppRc(text, requestDigest, token, request = fetch) {

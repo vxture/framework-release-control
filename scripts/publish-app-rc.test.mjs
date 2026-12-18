@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { assertApprovedPublication } from "./publish-app-rc.mjs";
-import { createRegistryApi, publishInitialAppPair } from "./registry-app-rc.mjs";
+import { createRegistryApi, publishFirstStableCohort, publishInitialAppPair } from "./registry-app-rc.mjs";
+import { releaseScope } from "./rc-pairs.mjs";
 
 const owner = 163819449;
 const control = "vxture/framework-release-control";
@@ -25,6 +26,40 @@ const environment = {
     reviewers: [{ type: "User", reviewer: { id: owner } }] }],
 };
 const approval = { state: "approved", user: { id: owner }, environments: [{ name: "package-release" }] };
+
+test("stable checks every destination and stops if a registry receipt fails", async () => {
+  const { names, directories } = releaseScope("all");
+  const artifacts = names.map((name, index) => ({ name, version: "1.0.0", metadata: {
+    repository: { type: "git", url: "https://github.com/" + source + ".git", directory: directories[index] },
+  } }));
+  const writes = [];
+  const prior = { rc: version, versionCount: 1 };
+  let occupied = names[3], failReceipt = false, rechecks = 0;
+  const api = {
+    assertCredential: async () => {},
+    async assertStableDestination({ name }) {
+      if (name === occupied) throw Error("occupied");
+      return prior;
+    },
+    async publish(item, tag) { assert.equal(tag, "latest"); writes.push(item.name); },
+    async assertPublished(_item, before) {
+      assert.deepEqual(before, prior);
+      if (failReceipt) throw Error("unknown receipt");
+    },
+  };
+  const recheck = async () => { rechecks++; };
+  await assert.rejects(publishFirstStableCohort(artifacts, api, recheck), /occupied/);
+  assert.deepEqual(writes, []);
+  occupied = undefined;
+  failReceipt = true;
+  await assert.rejects(publishFirstStableCohort(artifacts, api, recheck), /unknown receipt/);
+  assert.deepEqual(writes, names.slice(0, 1));
+  writes.length = rechecks = 0;
+  failReceipt = false;
+  await publishFirstStableCohort(artifacts, api, recheck);
+  assert.deepEqual(writes, names);
+  assert.equal(rechecks, 4);
+});
 
 function controlApi({ main = sha, reviews = [approval], protection = environment } = {}) {
   const routes = { "/commits/main": { sha: main }, "/actions/runs/5/approvals": reviews,
