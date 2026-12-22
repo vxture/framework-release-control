@@ -7,8 +7,10 @@ const pairs = {
 
 export const stableCategories = Object.freeze([
   "frameworkImplementation", "packedConsumers", "productIsolation", "browserServerBoundary",
-  "figmaParity", "vxtplAcceptance", "realPlatformAcceptance", "userVisualAcceptance",
+  "figmaParity", "vxtplAcceptance", "userVisualAcceptance",
 ]);
+
+export const stableDeferredAcceptance = Object.freeze(["realPlatformAcceptance"]);
 
 export function releaseScope(selection) {
   if (selection !== "all") return rcPair(selection);

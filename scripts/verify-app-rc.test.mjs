@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
 import { verifyAppRc, verifyFrameworkArchive, verifyFrameworkRc } from "./verify-app-rc.mjs";
-import { stableCategories } from "./rc-pairs.mjs";
+import { stableCategories, stableDeferredAcceptance } from "./rc-pairs.mjs";
 
 const sourceSha = "a".repeat(40), prHeadSha = "b".repeat(40), version = "1.0.0-rc.0";
 const evidenceNames = ["frameworkImplementation", "packedConsumers", "productIsolation", "browserServerBoundary", "candidateHostAcceptance"];
@@ -18,11 +18,12 @@ const manifest = { schemaVersion: 1, sourceSha, channel: "rc", selection: "app",
 const designSystem = "18.0.0-rc.0";
 const python = process.platform === "win32" ? "python" : "python3";
 
-function fixtureArchive({ badEvidence = false, extra = false, selection = "app", changedCandidate = false } = {}) {
+function fixtureArchive({ badEvidence = false, extra = false, selection = "app", changedCandidate = false, deferredAcceptance, omittedCategory } = {}) {
   const stable = selection === "all";
-  const names = stable ? stableCategories : evidenceNames;
+  const required = stable ? stableCategories : evidenceNames;
+  const names = required.filter(name => name !== omittedCategory);
   const source = { ...acceptance, selection, channel: stable ? "stable" : "rc",
-    deferredAcceptance: stable ? [] : acceptance.deferredAcceptance,
+    deferredAcceptance: deferredAcceptance ?? (stable ? stableDeferredAcceptance : acceptance.deferredAcceptance),
     acceptance: Object.fromEntries(names.map((name, index) => [name, { status: "passed",
       artifacts: [{ path: `output/release/acceptance/evidence-${index}.json`, sha256: digest(name) }] }])) };
   const release = { ...manifest, selection, channel: source.channel };
@@ -165,6 +166,12 @@ test("stable accepts four exact consumer tarballs and refuses changed evidence o
   await assert.rejects(verify(archive, { productSha: "0".repeat(40) }));
   await assert.rejects(verify(fixtureArchive({ selection: "all", changedCandidate: true })));
   await assert.rejects(verify(fixtureArchive({ selection: "all", badEvidence: true })));
+  for (const deferral of [[], ["realPlatformAcceptance", "userVisualAcceptance"]]) {
+    await assert.rejects(verify(fixtureArchive({ selection: "all", deferredAcceptance: deferral })));
+  }
+  for (const category of ["vxtplAcceptance", "userVisualAcceptance", "figmaParity"]) {
+    await assert.rejects(verify(fixtureArchive({ selection: "all", omittedCategory: category })));
+  }
 });
 
 test("rejects stale source, extra files and a changed evidence payload", async () => {
