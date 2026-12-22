@@ -75,8 +75,9 @@ write stops for registry reconciliation.
 packages. `FW_STABLE_REQUEST` adds `channel: "stable"`, `selection: "all"`
 and accepted `productSha` to the RC provenance fields. The request names the
 exact `prepare-stable` archive and same-source `stable-acceptance` run. The
-archive includes all eight acceptance categories and a consumer record binding
-the product, DS and each tarball.
+archive includes seven package acceptance categories and a consumer record binding
+the product, DS and each tarball. It explicitly defers only `realPlatformAcceptance`.
+vxtpl performs that acceptance after installing the stable packages and deploying to Prod.
 
 A separately approved write uses `FW_STABLE_PACKAGES_TOKEN` only in the write
 step. All destinations must already contain private Framework RCs and have no

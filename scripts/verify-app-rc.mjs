@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { releaseScope, stableCategories } from "./rc-pairs.mjs";
+import { releaseScope, stableCategories, stableDeferredAcceptance } from "./rc-pairs.mjs";
 import { verifyAppRcPackages, verifyAppRcSource } from "./app-rc-evidence.mjs";
 
 const source = "VXTURESTUDIO/vxture-framework";
@@ -45,7 +45,7 @@ export function verifyAcceptance(request, acceptance, evidence, selection = "app
   assert.match(acceptance.sourceDigest, hash);
   assert.equal(acceptance.channel, stable ? "stable" : "rc");
   assert.equal(acceptance.selection, selection);
-  assert.deepEqual(acceptance.deferredAcceptance, stable ? [] : deferred);
+  assert.deepEqual(acceptance.deferredAcceptance, stable ? stableDeferredAcceptance : deferred);
   assert.equal(digest(JSON.stringify(acceptance)), request.acceptanceDigest);
   assert.equal(Object.keys(acceptance.acceptance).length, required.length);
   assert.ok(required.every(group => Object.hasOwn(acceptance.acceptance, group)));

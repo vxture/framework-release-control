@@ -18,7 +18,7 @@ try {
       () => Promise.all([approval(), recheck()]), "all");
     console.log("Four approved private stable packages published and registry receipts verified.");
   } else {
-    console.log("Stable approval, source, eight acceptance categories and four private packages verified.");
+    console.log("Stable approval, source, package acceptance and four private packages verified. Real platform acceptance follows the vxtpl production deployment.");
   }
 } catch {
   console.error(writing ? "Stable registry phase stopped. Reconcile all four private packages before dispatching again."
