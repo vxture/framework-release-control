@@ -11,6 +11,8 @@ const registry = "https://npm.pkg.github.com";
 const sourceRepo = org + "/vxture-framework";
 const stableVersion = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 
+const compareInventory = (a, b) => a.localeCompare(b, "en");
+
 function compareStableVersions(a, b) {
   const left = a.split(".").map(BigInt);
   const right = b.split(".").map(BigInt);
@@ -73,6 +75,13 @@ export function createRegistryApi(directory, token, { request = fetch, run = exe
       encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 60000,
     }));
   }
+  function versionInventory(name) {
+    const result = npm(["view", name, "versions"]);
+    const versions = Array.isArray(result) ? result : [result];
+    assert.ok(versions.every(item => typeof item === "string"), "Invalid registry version inventory");
+    return versions.sort(compareInventory);
+  }
+
   return {
     async assertCredential() {
       const identity = await api("/user");
@@ -111,9 +120,8 @@ export function createRegistryApi(directory, token, { request = fetch, run = exe
       const firstRc = "1.0.0-rc.0";
       const tags = npm(["view", name + "@" + firstRc, "dist-tags"]);
       assert.equal(tags.rc, firstRc);
-      const listed = npm(["view", name, "versions"]);
-      const versions = (Array.isArray(listed) ? listed : [listed]).sort();
-      assert.ok(versions.every(item => typeof item === "string" && (item === firstRc || stableVersion.test(item))));
+      const versions = versionInventory(name);
+      assert.ok(versions.every(item => item === firstRc || stableVersion.test(item)));
       assert.equal(new Set(versions).size, pkg.version_count, "Registry version inventory is inconsistent");
       assert.equal(versions.length, pkg.version_count, "Registry version inventory contains duplicates");
       assert.ok(versions.includes(firstRc), "The original RC is missing");
@@ -153,9 +161,8 @@ export function createRegistryApi(directory, token, { request = fetch, run = exe
       assert.equal(tags.rc, previous ? previous.rc : version);
       if (previous) {
         assert.equal(tags.latest, version);
-        const listed = npm(["view", name, "versions"]);
-        const versions = (Array.isArray(listed) ? listed : [listed]).sort();
-        assert.deepEqual(versions, [...previous.versions, version].sort(), "Stable publication changed more than one version");
+        assert.deepEqual(versionInventory(name), [...previous.versions, version].sort(compareInventory),
+          "Stable publication changed more than one version");
       } else assert.notEqual(tags.latest, version);
       const url = new URL(dist.tarball);
       assert.equal(url.origin, registry);
