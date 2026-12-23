@@ -80,7 +80,8 @@ the product, DS and each tarball. It explicitly defers only `realPlatformAccepta
 vxtpl performs that acceptance after installing the stable packages and deploying to Prod.
 
 A separately approved write uses `FW_STABLE_PACKAGES_TOKEN` only in the write
-step. All destinations must already contain private Framework RCs and have no
-`latest` tag or target stable version. Each core precedes its server. The
-workflow checks immutable bytes, privacy, `latest` and the retained `rc` tag.
+step. Every destination must contain the original private Framework RC and
+the same current stable tag. A stable upgrade must advance that tag and use
+an absent version. Each core precedes its server. The workflow checks
+immutable bytes, privacy, both tags and the other published versions.
 Reconcile all four package records after a partial or uncertain write.

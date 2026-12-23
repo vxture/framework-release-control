@@ -9,6 +9,18 @@ import { rcPair, releaseScope } from "./rc-pairs.mjs";
 const org = "VXTURESTUDIO";
 const registry = "https://npm.pkg.github.com";
 const sourceRepo = org + "/vxture-framework";
+const stableVersion = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+
+const compareInventory = (a, b) => a.localeCompare(b, "en");
+
+function compareStableVersions(a, b) {
+  const left = a.split(".").map(BigInt);
+  const right = b.split(".").map(BigInt);
+  for (const [index, part] of left.entries()) {
+    if (part !== right[index]) return part > right[index] ? 1 : -1;
+  }
+  return 0;
+}
 
 export function assertPackageSource(artifacts, selection) {
   const { names, directories } = releaseScope(selection);
@@ -63,6 +75,13 @@ export function createRegistryApi(directory, token, { request = fetch, run = exe
       encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 60000,
     }));
   }
+  function versionInventory(name) {
+    const result = npm(["view", name, "versions"]);
+    const versions = Array.isArray(result) ? result : [result];
+    assert.ok(versions.every(item => typeof item === "string"), "Invalid registry version inventory");
+    return versions.sort(compareInventory);
+  }
+
   return {
     async assertCredential() {
       const identity = await api("/user");
@@ -101,14 +120,27 @@ export function createRegistryApi(directory, token, { request = fetch, run = exe
       const firstRc = "1.0.0-rc.0";
       const tags = npm(["view", name + "@" + firstRc, "dist-tags"]);
       assert.equal(tags.rc, firstRc);
-      assert.equal(tags.latest, undefined, "A stable release requires a separately reviewed upgrade path");
-      assert.equal(pkg.version_count, 1, "Existing package versions require reconciliation before the first stable release");
+      const versions = versionInventory(name);
+      assert.ok(versions.every(item => item === firstRc || stableVersion.test(item)));
+      assert.equal(new Set(versions).size, pkg.version_count, "Registry version inventory is inconsistent");
+      assert.equal(versions.length, pkg.version_count, "Registry version inventory contains duplicates");
+      assert.ok(versions.includes(firstRc), "The original RC is missing");
+      assert.match(version, stableVersion);
+      assert.ok(!versions.includes(version), "The requested stable version is already published");
+      const stable = versions.filter(item => item !== firstRc);
+      if (stable.length === 0) {
+        assert.equal(tags.latest, undefined, "An RC-only registry must not have a latest stable tag");
+      } else {
+        assert.ok(stable.includes(tags.latest), "The latest tag must identify an existing stable version");
+        assert.ok(stable.every(item => compareStableVersions(item, tags.latest) <= 0), "The latest tag is behind a stable version");
+        assert.ok(compareStableVersions(version, tags.latest) > 0, "The candidate must advance the stable version");
+      }
       assert.throws(() => npm(["view", name + "@" + version, "version"]), error => {
         if (error.status !== 1) return false;
         try { return JSON.parse(error.stdout).error?.code === "E404"; }
         catch { return false; }
       }, "Registry must confirm the stable version is absent");
-      return { rc: tags.rc, versionCount: pkg.version_count };
+      return { rc: tags.rc, latest: tags.latest, versionCount: pkg.version_count, versions };
     },
     async publish({ file, bytes }, tag = "rc") {
       await writeFile(join(directory, file), bytes, { mode: 0o600, flag: "wx" });
@@ -127,8 +159,11 @@ export function createRegistryApi(directory, token, { request = fetch, run = exe
       assert.equal(dist.integrity, "sha512-" + createHash("sha512").update(bytes).digest("base64"));
       const tags = npm(["view", name + "@" + version, "dist-tags"]);
       assert.equal(tags.rc, previous ? previous.rc : version);
-      if (previous) assert.equal(tags.latest, version);
-      else assert.notEqual(tags.latest, version);
+      if (previous) {
+        assert.equal(tags.latest, version);
+        assert.deepEqual(versionInventory(name), [...previous.versions, version].sort(compareInventory),
+          "Stable publication changed more than one version");
+      } else assert.notEqual(tags.latest, version);
       const url = new URL(dist.tarball);
       assert.equal(url.origin, registry);
       assert.ok(!url.username && !url.password);
@@ -139,10 +174,11 @@ export function createRegistryApi(directory, token, { request = fetch, run = exe
   };
 }
 
-export async function publishFirstStableCohort(artifacts, registryApi, recheck) {
+export async function publishStableCohort(artifacts, registryApi, recheck) {
   assertPackageSource(artifacts, "all");
   await registryApi.assertCredential();
   const targets = await Promise.all(artifacts.map(item => registryApi.assertStableDestination(item)));
+  assert.ok(targets.every(target => target.latest === targets[0].latest), "Reconcile the stable cohort before publication");
   for (const [index, artifact] of artifacts.entries()) {
     await recheck();
     assert.deepEqual(await registryApi.assertStableDestination(artifact), targets[index]);
@@ -159,7 +195,7 @@ export async function publishToRegistry(artifacts, token, recheck, selection = "
       "@vxturestudio:registry=https://npm.pkg.github.com\n//npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}\n",
       { mode: 0o600, flag: "wx" });
     const registryApi = createRegistryApi(directory, token);
-    if (selection === "all") await publishFirstStableCohort(artifacts, registryApi, recheck);
+    if (selection === "all") await publishStableCohort(artifacts, registryApi, recheck);
     else await publishInitialRcPair(artifacts, registryApi, recheck, message => console.log(message), selection);
   } finally {
     await rm(directory, { recursive: true, force: true });
