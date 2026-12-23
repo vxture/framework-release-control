@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { assertApprovedPublication } from "./publish-app-rc.mjs";
-import { createRegistryApi, publishFirstStableCohort, publishInitialAppPair } from "./registry-app-rc.mjs";
+import { createRegistryApi, publishStableCohort, publishInitialAppPair } from "./registry-app-rc.mjs";
 import { releaseScope } from "./rc-pairs.mjs";
 
 const owner = 163819449;
@@ -34,12 +34,12 @@ test("stable checks every destination and stops if a registry receipt fails", as
   } }));
   const writes = [];
   const prior = { rc: version, versionCount: 1 };
-  let occupied = names[3], failReceipt = false, rechecks = 0;
+  let occupied = names[3], splitCohort = false, failReceipt = false, rechecks = 0;
   const api = {
     assertCredential: async () => {},
     async assertStableDestination({ name }) {
       if (name === occupied) throw Error("occupied");
-      return prior;
+      return splitCohort && name === names[3] ? { ...prior, latest: "1.0.0" } : prior;
     },
     async publish(item, tag) { assert.equal(tag, "latest"); writes.push(item.name); },
     async assertPublished(_item, before) {
@@ -48,17 +48,62 @@ test("stable checks every destination and stops if a registry receipt fails", as
     },
   };
   const recheck = async () => { rechecks++; };
-  await assert.rejects(publishFirstStableCohort(artifacts, api, recheck), /occupied/);
+  await assert.rejects(publishStableCohort(artifacts, api, recheck), /occupied/);
   assert.deepEqual(writes, []);
   occupied = undefined;
+  splitCohort = true;
+  await assert.rejects(publishStableCohort(artifacts, api, recheck), /Reconcile the stable cohort/);
+  assert.deepEqual(writes, []);
+  splitCohort = false;
   failReceipt = true;
-  await assert.rejects(publishFirstStableCohort(artifacts, api, recheck), /unknown receipt/);
+  await assert.rejects(publishStableCohort(artifacts, api, recheck), /unknown receipt/);
   assert.deepEqual(writes, names.slice(0, 1));
   writes.length = rechecks = 0;
   failReceipt = false;
-  await publishFirstStableCohort(artifacts, api, recheck);
+  await publishStableCohort(artifacts, api, recheck);
   assert.deepEqual(writes, names);
   assert.equal(rechecks, 4);
+});
+
+test("stable upgrade preserves the RC and rejects occupied, split or regressive registry state", async () => {
+  const name = "@vxturestudio/app-framework";
+  const artifact = { name, version: "2.0.0", bytes: Buffer.from("reviewed stable bytes") };
+  const integrity = "sha512-" + createHash("sha512").update(artifact.bytes).digest("base64");
+  let latest = "1.0.0";
+  let versions = [version, latest];
+  let isPrivate = true;
+  let versionCount = versions.length;
+  const api = createRegistryApi("fixture", "package-fixture", {
+    async request(url) {
+      if (url instanceof URL) return new Response(null, { status: 404 });
+      return Response.json({ name: "app-framework", visibility: isPrivate ? "private" : "public",
+        repository: { full_name: source }, version_count: versionCount });
+    },
+    run(_executable, args) {
+      if (args[2] === "dist-tags") return JSON.stringify({ rc: version, latest });
+      if (args[2] === "dist") return JSON.stringify({ integrity, tarball: registry + "/download/fixture" });
+      if (args[2] === "versions") return JSON.stringify(versions);
+      assert.equal(args[2], "version");
+      throw Object.assign(Error("missing"), { status: 1, stdout: JSON.stringify({ error: { code: "E404" } }) });
+    },
+  });
+  const before = await api.assertStableDestination(artifact);
+  assert.equal(before.latest, "1.0.0");
+  for (const badVersion of ["0.9.0", "1.0.0", "2.0.0-rc.0"]) {
+    await assert.rejects(api.assertStableDestination({ ...artifact, version: badVersion }));
+  }
+  versionCount++;
+  await assert.rejects(api.assertStableDestination(artifact), /inventory/);
+  versions.push("1.5.0");
+  await assert.rejects(api.assertStableDestination(artifact), /behind/);
+  versions = [version, "1.0.0", "2.0.0"];
+  await assert.rejects(api.assertStableDestination(artifact), /already published/);
+  latest = "2.0.0";
+  await api.assertPublished(artifact, before);
+  versions[1] = "1.1.0";
+  await assert.rejects(api.assertPublished(artifact, before), /more than one version/);
+  isPrivate = false;
+  await assert.rejects(api.assertStableDestination({ ...artifact, version: "3.0.0" }));
 });
 
 function controlApi({ main = sha, reviews = [approval], protection = environment } = {}) {
