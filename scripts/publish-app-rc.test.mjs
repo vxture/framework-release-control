@@ -79,7 +79,11 @@ test("stable recovery verifies the first package before writing the remaining th
   const api = {
     assertCredential: async () => {},
     assertStableDestination: async ({ name }) => ({ ...prior, published: published.has(name) }),
-    async publish({ name }) { events.push("write " + name); published.add(name); },
+    async publish({ name }) {
+      events.push("write " + name);
+      published.add(name);
+      if (name === names[1]) throw Error("The write completed but the client lost its response");
+    },
     async assertPublished({ name }, before) {
       assert.deepEqual(before, prior);
       events.push("receipt " + name);

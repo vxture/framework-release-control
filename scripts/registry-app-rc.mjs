@@ -204,7 +204,11 @@ export async function publishStableCohort(artifacts, registryApi, recheck, { rep
       continue;
     }
     report("Writing " + label + " to the private registry.");
-    await registryApi.publish(artifact, "latest");
+    try {
+      await registryApi.publish(artifact, "latest");
+    } catch {
+      report("The write command did not confirm " + label + ". Checking the registry for a receipt.");
+    }
     report("Verifying the registry receipt for " + label + ".");
     for (const delay of [1000, 2000, 4000, 8000, 0]) {
       try {
