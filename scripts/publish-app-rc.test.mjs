@@ -35,11 +35,12 @@ test("stable checks every destination and stops if a registry receipt fails", as
   const writes = [];
   const prior = { rc: version, versionCount: 1 };
   let occupied = names[3], splitCohort = false, failReceipt = false, rechecks = 0;
+  const options = { wait: async () => {} };
   const api = {
     assertCredential: async () => {},
     async assertStableDestination({ name }) {
       if (name === occupied) throw Error("occupied");
-      return splitCohort && name === names[3] ? { ...prior, latest: "1.0.0" } : prior;
+      return { ...prior, published: false, ...(splitCohort && name === names[3] ? { latest: "1.0.0" } : {}) };
     },
     async publish(item, tag) { assert.equal(tag, "latest"); writes.push(item.name); },
     async assertPublished(_item, before) {
@@ -56,7 +57,7 @@ test("stable checks every destination and stops if a registry receipt fails", as
   assert.deepEqual(writes, []);
   splitCohort = false;
   failReceipt = true;
-  await assert.rejects(publishStableCohort(artifacts, api, recheck), /unknown receipt/);
+  await assert.rejects(publishStableCohort(artifacts, api, recheck, options), /unknown receipt/);
   assert.deepEqual(writes, names.slice(0, 1));
   writes.length = rechecks = 0;
   failReceipt = false;
@@ -65,7 +66,57 @@ test("stable checks every destination and stops if a registry receipt fails", as
   assert.equal(rechecks, 4);
 });
 
-test("stable upgrade preserves the RC and rejects occupied, split or regressive registry state", async () => {
+test("stable recovery verifies the first package before writing the remaining three once", async () => {
+  const { names, directories } = releaseScope("all");
+  const artifacts = names.map((name, index) => ({ name, version: "2.0.3", metadata: {
+    repository: { type: "git", url: "https://github.com/" + source + ".git", directory: directories[index] },
+  } }));
+  const prior = { rc: version, latest: "2.0.2", versionCount: 2, versions: [version, "2.0.2"] };
+  const published = new Set([names[0]]);
+  const events = [];
+  let wrongBytes = true;
+  let receiptPending = true;
+  const api = {
+    assertCredential: async () => {},
+    assertStableDestination: async ({ name }) => ({ ...prior, published: published.has(name) }),
+    async publish({ name }) {
+      events.push("write " + name);
+      published.add(name);
+      if (name === names[1]) throw Error("The write completed but the client lost its response");
+    },
+    async assertPublished({ name }, before) {
+      assert.deepEqual(before, prior);
+      events.push("receipt " + name);
+      if (name === names[0] && wrongBytes) throw Error("Wrong tarball");
+      if (name === names[1] && receiptPending) {
+        receiptPending = false;
+        throw Error("Receipt not visible yet");
+      }
+    },
+  };
+  const recheck = async () => events.push("recheck");
+  const options = { wait: async delay => events.push("wait " + delay) };
+  await assert.rejects(publishStableCohort(artifacts, api, recheck, options), /Wrong tarball/);
+  assert.deepEqual(events, ["recheck", "receipt " + names[0]]);
+  wrongBytes = false;
+  published.add(names[2]);
+  await assert.rejects(publishStableCohort(artifacts, api, recheck, options), /cohort order/);
+  assert.deepEqual(events, ["recheck", "receipt " + names[0]]);
+  published.delete(names[2]);
+  events.length = 0;
+  await publishStableCohort(artifacts, api, recheck, options);
+  assert.deepEqual(events, [
+    "recheck", "receipt " + names[0],
+    "recheck", "write " + names[1], "receipt " + names[1], "wait 1000", "receipt " + names[1],
+    "recheck", "write " + names[2], "receipt " + names[2],
+    "recheck", "write " + names[3], "receipt " + names[3],
+  ]);
+  events.length = 0;
+  await publishStableCohort(artifacts, api, recheck, options);
+  assert.deepEqual(events.filter(event => event.startsWith("write")), []);
+});
+
+test("stable upgrade preserves the RC and recognizes only the latest candidate as recoverable", async () => {
   const name = "@vxturestudio/app-framework";
   const artifact = { name, version: "2.0.0", bytes: Buffer.from("reviewed stable bytes") };
   const integrity = "sha512-" + createHash("sha512").update(artifact.bytes).digest("base64");
@@ -89,7 +140,7 @@ test("stable upgrade preserves the RC and rejects occupied, split or regressive 
   });
   const before = await api.assertStableDestination(artifact);
   assert.equal(before.latest, "1.0.0");
-  for (const badVersion of ["0.9.0", "1.0.0", "2.0.0-rc.0"]) {
+  for (const badVersion of ["0.9.0", "2.0.0-rc.0"]) {
     await assert.rejects(api.assertStableDestination({ ...artifact, version: badVersion }));
   }
   versionCount++;
@@ -97,8 +148,9 @@ test("stable upgrade preserves the RC and rejects occupied, split or regressive 
   versions.push("1.5.0");
   await assert.rejects(api.assertStableDestination(artifact), /behind/);
   versions = [version, "1.0.0", "2.0.0"];
-  await assert.rejects(api.assertStableDestination(artifact), /already published/);
+  await assert.rejects(api.assertStableDestination(artifact), /behind/);
   latest = "2.0.0";
+  assert.deepEqual(await api.assertStableDestination(artifact), { ...before, published: true });
   await api.assertPublished(artifact, before);
   versions[1] = "1.1.0";
   await assert.rejects(api.assertPublished(artifact, before), /more than one version/);

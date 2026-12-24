@@ -21,7 +21,7 @@ try {
     console.log("Stable approval, source, package acceptance and four private packages verified. Real platform acceptance follows the vxtpl production deployment.");
   }
 } catch {
-  console.error(writing ? "Stable registry phase stopped. Reconcile all four private packages before dispatching again."
+  console.error(writing ? "Stable registry phase stopped. Confirm the cohort state and dispatch the same sealed request for a fresh approval."
     : "Stable verification stopped. Review the private request and its source and acceptance records.");
   process.exitCode = 1;
 }
