@@ -34,20 +34,24 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 24
-      - name: Verify approved stable release inputs
-        if: "!inputs.publish"
+      - name: ${{ inputs.publish && 'Publish the approved private stable packages' || 'Verify approved stable release inputs' }}
         env:
+          FW_STABLE_MODE: ${{ inputs.publish && '--publish' || '--verify-only' }}
           REQUEST_SHA256: ${{ inputs.request_sha256 }}
           CONTROL_READ_TOKEN: ${{ github.token }}
           FW_STABLE_REQUEST: ${{ secrets.FW_STABLE_REQUEST }}
           FW_RELEASE_PROVENANCE_TOKEN: ${{ secrets.FW_RELEASE_PROVENANCE_TOKEN }}
-        run: node scripts/verify-stable.mjs --verify-only
-      - name: Publish the approved private stable packages
-        if: inputs.publish
-        env:
-          REQUEST_SHA256: ${{ inputs.request_sha256 }}
-          CONTROL_READ_TOKEN: ${{ github.token }}
-          FW_STABLE_REQUEST: ${{ secrets.FW_STABLE_REQUEST }}
-          FW_RELEASE_PROVENANCE_TOKEN: ${{ secrets.FW_RELEASE_PROVENANCE_TOKEN }}
-          FW_STABLE_PACKAGES_TOKEN: ${{ secrets.FW_STABLE_PACKAGES_TOKEN }}
-        run: node scripts/verify-stable.mjs --publish
+          FW_STABLE_PACKAGES_TOKEN: ${{ inputs.publish && secrets.FW_STABLE_PACKAGES_TOKEN || '' }}
+          FW_STABLE_EVIDENCE_01: ${{ secrets.FW_STABLE_EVIDENCE_01 }}
+          FW_STABLE_EVIDENCE_02: ${{ secrets.FW_STABLE_EVIDENCE_02 }}
+          FW_STABLE_EVIDENCE_03: ${{ secrets.FW_STABLE_EVIDENCE_03 }}
+          FW_STABLE_EVIDENCE_04: ${{ secrets.FW_STABLE_EVIDENCE_04 }}
+          FW_STABLE_EVIDENCE_05: ${{ secrets.FW_STABLE_EVIDENCE_05 }}
+          FW_STABLE_EVIDENCE_06: ${{ secrets.FW_STABLE_EVIDENCE_06 }}
+          FW_STABLE_EVIDENCE_07: ${{ secrets.FW_STABLE_EVIDENCE_07 }}
+          FW_STABLE_EVIDENCE_08: ${{ secrets.FW_STABLE_EVIDENCE_08 }}
+          FW_STABLE_EVIDENCE_09: ${{ secrets.FW_STABLE_EVIDENCE_09 }}
+          FW_STABLE_EVIDENCE_10: ${{ secrets.FW_STABLE_EVIDENCE_10 }}
+          FW_STABLE_EVIDENCE_11: ${{ secrets.FW_STABLE_EVIDENCE_11 }}
+          FW_STABLE_EVIDENCE_12: ${{ secrets.FW_STABLE_EVIDENCE_12 }}
+        run: node scripts/verify-stable.mjs "$FW_STABLE_MODE"

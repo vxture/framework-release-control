@@ -84,6 +84,16 @@ Pass `draftReleaseId`, `draftAssetId` and `archiveSha256` for the owner-uploaded
 `fw-stable-evidence.zip` on an unpublished GitHub Release targeting the same
 FW commit. The provenance credential must be able to read that draft and asset.
 
+When GitHub denies a read-only credential access to the draft, use the
+`package-release` environment for a sealed handoff up to 405,000 bytes.
+Set `evidenceTransport: "environment"` and omit both draft IDs. Split the ZIP
+with `stableEvidenceSecrets` and set the resulting temporary secrets in order.
+Approval still binds the request digest, including the ZIP SHA-256. The job
+reassembles and validates the ZIP in memory against the same source proof and
+acceptance records. Delete the temporary evidence secrets after the registry
+receipts are confirmed, or retain them for the same approved-request recovery
+if a registry write stops partway.
+
 The evidence archive includes seven package acceptance categories and a
 consumer record binding the product, DS and each tarball. It explicitly
 defers only `realPlatformAcceptance`.

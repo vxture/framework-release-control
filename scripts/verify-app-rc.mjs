@@ -34,10 +34,17 @@ function approvedRequest(text, approvalDigest, selection) {
   }
   if (request.sourceVisibility === "public") {
     assert.equal(selection, "all");
-    assert.ok(integer(request.draftReleaseId) && integer(request.draftAssetId));
+    if (request.evidenceTransport === "environment") {
+      assert.equal(request.draftReleaseId, undefined);
+      assert.equal(request.draftAssetId, undefined);
+    } else {
+      assert.equal(request.evidenceTransport, undefined);
+      assert.ok(integer(request.draftReleaseId) && integer(request.draftAssetId));
+    }
     assert.match(request.sourceProofSha256, hash);
   } else {
     assert.ok(request.sourceVisibility === undefined || request.sourceVisibility === "private");
+    assert.equal(request.evidenceTransport, undefined);
   }
   for (const key of ["sourceSha", "prHeadSha"]) assert.match(request[key], sha);
   for (const key of ["archiveSha256", "acceptanceDigest"]) assert.match(request[key], hash);
@@ -110,11 +117,12 @@ function checkHttp(response, message) {
   if (!response.ok) throw new Error(message, { cause: { httpStatus: response.status } });
 }
 
-export async function verifyFrameworkArchive(selection, text, requestDigest, token, request = fetch, stage = () => {}) {
+export async function verifyFrameworkArchive(selection, text, requestDigest, token, request = fetch, stage = () => {}, loadEnvironmentArchive) {
   releaseScope(selection);
   stage("sealed request and provenance credential");
   const input = approvedRequest(text, requestDigest, selection);
   const publicStable = input.sourceVisibility === "public";
+  const environmentEvidence = input.evidenceTransport === "environment";
   assert.ok(token);
   const api = (path, redirect = "error", accept = "application/vnd.github+json") => request(endpoint + path, {
     headers: { Authorization: `Bearer ${token}`, Accept: accept,
@@ -204,11 +212,19 @@ export async function verifyFrameworkArchive(selection, text, requestDigest, tok
     assert.deepEqual(proof, { schemaVersion: 1, sourceSha: input.sourceSha, sourceDigest: proof.sourceDigest,
       acceptanceRunId: String(input.acceptanceRunId) });
     assert.match(proof.sourceDigest, hash);
-    stage("owner draft release metadata");
-    const asset = await draftAsset();
-    stage("private draft asset download");
-    const sealed = await readArchive("/releases/assets/" + asset.id, asset.size, maxArchive, "application/octet-stream");
-    assert.equal(digest(sealed), input.archiveSha256, "Draft archive digest differs");
+    let sealed;
+    if (environmentEvidence) {
+      stage("sealed environment evidence");
+      assert.equal(typeof loadEnvironmentArchive, "function");
+      sealed = loadEnvironmentArchive();
+      assert.ok(Buffer.isBuffer(sealed) && sealed.length > 0 && sealed.length <= maxArchive);
+    } else {
+      stage("owner draft release metadata");
+      const asset = await draftAsset();
+      stage("private draft asset download");
+      sealed = await readArchive("/releases/assets/" + asset.id, asset.size, maxArchive, "application/octet-stream");
+    }
+    assert.equal(digest(sealed), input.archiveSha256, "Stable evidence archive digest differs");
     stage("private draft archive");
     archive = inspect(sealed, "stable-draft");
     assert.equal(archive.acceptance.sourceDigest, proof.sourceDigest, "Evidence differs from the verified source");
@@ -238,7 +254,7 @@ export async function verifyFrameworkArchive(selection, text, requestDigest, tok
     ]);
     assert.equal(after.sha, input.sourceSha, "FW main moved during verification");
     if (publicStable) {
-      const [branch, currentRepository] = await Promise.all([get("/branches/main"), get(""), draftAsset()]);
+      const [branch, currentRepository] = await Promise.all([get("/branches/main"), get(""), environmentEvidence ? undefined : draftAsset()]);
       assert.equal(branch.protected, true);
       assert.equal(currentRepository.visibility, "public");
     }
