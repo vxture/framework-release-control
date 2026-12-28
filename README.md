@@ -73,10 +73,20 @@ write stops for registry reconciliation.
 
 `publish-stable` defaults to approval-gated verification of all four private
 packages. `FW_STABLE_REQUEST` adds `channel: "stable"`, `selection: "all"`
-and accepted `productSha` to the RC provenance fields. The request names the
-exact `prepare-stable` archive and same-source `stable-acceptance` run. The
-archive includes seven package acceptance categories and a consumer record binding
-the product, DS and each tarball. It explicitly defers only `realPlatformAcceptance`.
+and accepted `productSha` to the RC provenance fields. For private FW source,
+the request names the exact `prepare-stable` archive and same-source
+`stable-acceptance` run.
+
+For public FW source, set `sourceVisibility: "public"`. Use the
+`isolated-acceptance` run and the matching `prepare-stable` source proof.
+Pass its artifact ID as `artifactId` and its ZIP digest as `sourceProofSha256`.
+Pass `draftReleaseId`, `draftAssetId` and `archiveSha256` for the owner-uploaded
+`fw-stable-evidence.zip` on an unpublished GitHub Release targeting the same
+FW commit. The provenance credential must be able to read that draft and asset.
+
+The evidence archive includes seven package acceptance categories and a
+consumer record binding the product, DS and each tarball. It explicitly
+defers only `realPlatformAcceptance`.
 vxtpl performs that acceptance after installing the stable packages and deploying to Prod.
 
 A separately approved write uses `FW_STABLE_PACKAGES_TOKEN` only in the write

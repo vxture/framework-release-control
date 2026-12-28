@@ -18,7 +18,7 @@ const manifest = { schemaVersion: 1, sourceSha, channel: "rc", selection: "app",
 const designSystem = "18.0.0-rc.0";
 const python = process.platform === "win32" ? "python" : "python3";
 
-function fixtureArchive({ badEvidence = false, extra = false, selection = "app", changedCandidate = false, deferredAcceptance, omittedCategory } = {}) {
+function fixtureArchive({ badEvidence = false, extra = false, selection = "app", changedCandidate = false, deferredAcceptance, omittedCategory, draft = false } = {}) {
   const stable = selection === "all";
   const required = stable ? stableCategories : evidenceNames;
   const names = required.filter(name => name !== omittedCategory);
@@ -53,7 +53,7 @@ with zipfile.ZipFile(output, "w") as archive:
                 tar.addfile(info, io.BytesIO(raw))
         payload = package.getvalue()
         file = name[1:].replace("/", "-") + "-" + version + ".tgz"
-        archive.writestr(file, payload)
+        archive.writestr("accepted-packages/" + file if data["draft"] else file, payload)
         release["artifacts"].append(dict(name=name, version=version, file=file, sha256=hashlib.sha256(payload).hexdigest()))
     if release["selection"] in ("ai", "all"):
         candidate = dict(
@@ -79,7 +79,8 @@ with zipfile.ZipFile(output, "w") as archive:
         serialized = json.dumps(data["acceptance"], separators=(",", ":")).encode()
         release["acceptanceDigest"] = hashlib.sha256(serialized).hexdigest()
         print(release["acceptanceDigest"], file=sys.stderr)
-    archive.writestr("manifest.json", json.dumps(release))
+    if not data["draft"]:
+        archive.writestr("manifest.json", json.dumps(release))
     archive.writestr("acceptance.json", json.dumps(data["acceptance"]))
     for index, evidence in enumerate(data["evidenceNames"]):
         archive.writestr(f"acceptance/evidence-{index}.json", "changed" if data["badEvidence"] and index == 0 else evidence)
@@ -88,19 +89,23 @@ with zipfile.ZipFile(output, "w") as archive:
 sys.stdout.buffer.write(output.getvalue())
 `], { input: JSON.stringify({ acceptance: source, evidenceNames: names, manifest: release,
     version: stable ? "1.0.0" : version, designSystem: stable ? "18.0.0" : designSystem,
-    badEvidence, extra, changedCandidate, productSha: "d".repeat(40) }) });
+    badEvidence, extra, changedCandidate, draft, productSha: "d".repeat(40) }) });
   assert.equal(result.status, 0, String(result.stderr));
   if (selection !== "app") return { bytes: result.stdout, digest: String(result.stderr).trim() };
   return result.stdout;
 }
 
-function mock(archive, { drift = false, selection = "app", digestOfAcceptance = acceptanceDigest, productSha = "d".repeat(40), wrongPreparation = false } = {}) {
+function mock(archive, { drift = false, selection = "app", digestOfAcceptance = acceptanceDigest, productSha = "d".repeat(40), wrongPreparation = false, publicSource } = {}) {
   const input = { sourceSha, prHeadSha, version, designSystem, archiveSha256: digest(archive),
     acceptanceDigest: digestOfAcceptance, ciRunId: 11, ciRunAttempt: 1, prepareRunId: 12, prepareRunAttempt: 1,
     acceptanceRunId: 13, acceptanceRunAttempt: 1, artifactId: 14 };
   if (selection === "ai") Object.assign(input, { selection, productSha });
   const stable = selection === "all";
   if (stable) Object.assign(input, { selection, channel: "stable", productSha, version: "1.0.0", designSystem: "18.0.0" });
+  if (publicSource) Object.assign(input, {
+    sourceVisibility: "public", draftReleaseId: 15, draftAssetId: 16,
+    sourceProofSha256: digest(publicSource.proof),
+  });
   const prepareJob = stable && !wrongPreparation ? "prepare-stable" : "prepare-" + (wrongPreparation ? "app" : selection) + "-rc";
   const repo = { full_name: "VXTURESTUDIO/vxture-framework" };
   const owner = { type: "User", id: 163819449 };
@@ -110,15 +115,17 @@ function mock(archive, { drift = false, selection = "app", digestOfAcceptance = 
   const runs = {
     11: ["ci.yml", "push", "quality-gate"],
     12: [prepareJob + ".yml", "workflow_dispatch", prepareJob],
-    13: stable ? ["pl-final-validation.yml", "workflow_dispatch", "stable-acceptance"] : ["rc-validation.yml", "workflow_dispatch", "acceptance"],
+    13: stable ? ["pl-final-validation.yml", "workflow_dispatch", publicSource ? "isolated-acceptance" : "stable-acceptance"] : ["rc-validation.yml", "workflow_dispatch", "acceptance"],
   };
   const fixture = {
-    "": { ...repo, private: true, default_branch: "main" },
+    "": { ...repo, private: !publicSource, visibility: publicSource ? "public" : "private", default_branch: "main" },
+    "/branches/main": { protected: true },
     [`/commits/${sourceSha}/pulls?per_page=100`]: [pull],
     "/pulls/1": pull,
     "/pulls/1/reviews?per_page=100": [],
-    "/actions/artifacts/14": { id: 14, name: (stable ? "fw-stable-" : "fw-" + selection + "-rc-") + sourceSha, size_in_bytes: archive.length,
-      digest: "sha256:" + input.archiveSha256, expired: false, workflow_run: { id: 12, head_sha: sourceSha } },
+    "/actions/artifacts/14": { id: 14, name: (publicSource ? "fw-stable-source-" : stable ? "fw-stable-" : "fw-" + selection + "-rc-") + sourceSha,
+      size_in_bytes: (publicSource?.proof ?? archive).length,
+      digest: "sha256:" + (publicSource ? input.sourceProofSha256 : input.archiveSha256), expired: false, workflow_run: { id: 12, head_sha: sourceSha } },
   };
   for (const [id, [path, event, name]] of Object.entries(runs)) {
     fixture[`/actions/runs/${id}`] = { ...green, id: Number(id), run_attempt: 1, head_branch: "main",
@@ -130,10 +137,22 @@ function mock(archive, { drift = false, selection = "app", digestOfAcceptance = 
     if (url instanceof URL) {
       assert.equal(options.headers, undefined);
       assert.equal(options.redirect, "error");
-      return new Response(archive);
+      return new Response(publicSource?.proof ?? archive);
+    }
+    const path = url.slice(("https://api.github.com/repos/" + repo.full_name).length);
+    if (publicSource && path === "/releases/15" && !options.headers) {
+      return new Response(null, { status: publicSource.exposed ? 200 : 404 });
     }
     assert.equal(options.headers.Authorization, "Bearer fixture-token");
-    const path = url.slice(("https://api.github.com/repos/" + repo.full_name).length);
+    if (publicSource && path === "/releases/15") {
+      return Response.json({ id: 15, draft: !publicSource.published, author: owner, target_commitish: sourceSha,
+        assets: [{ id: 16, name: "fw-stable-evidence.zip", state: "uploaded", uploader: owner,
+          size: archive.length, digest: "sha256:" + input.archiveSha256 }] });
+    }
+    if (publicSource && path === "/releases/assets/16") {
+      assert.equal(options.headers.Accept, "application/octet-stream");
+      return new Response(archive);
+    }
     if (path === "/commits/main") {
       mainReads++;
       return Response.json({ sha: drift && mainReads > 1 ? prHeadSha : sourceSha });
@@ -172,6 +191,30 @@ test("stable accepts four exact consumer tarballs and refuses changed evidence o
   for (const category of ["vxtplAcceptance", "userVisualAcceptance", "figmaParity"]) {
     await assert.rejects(verify(fixtureArchive({ selection: "all", omittedCategory: category })));
   }
+});
+
+function proofArchive(sourceDigest = acceptance.sourceDigest) {
+  const result = spawnSync(python, ["-c",
+    "import io,sys,zipfile; buffer=io.BytesIO(); z=zipfile.ZipFile(buffer,'w'); z.writestr('source-proof.json',sys.stdin.read()); z.close(); sys.stdout.buffer.write(buffer.getvalue())",
+  ], { input: JSON.stringify({ schemaVersion: 1, sourceSha, sourceDigest, acceptanceRunId: "13" }) });
+  assert.equal(result.status, 0);
+  return result.stdout;
+}
+
+test("public FW accepts a protected source proof and refuses exposed or substituted draft archives", async () => {
+  const draft = fixtureArchive({ selection: "all", draft: true });
+  const verify = (options, archive = draft) => {
+    const fixture = mock(archive.bytes, { selection: "all", digestOfAcceptance: archive.digest,
+      publicSource: { proof: proofArchive(), ...options } });
+    return verifyFrameworkArchive("all", fixture.text, digest(fixture.text), "fixture-token", fixture.fetch);
+  };
+  const result = await verify();
+  assert.equal(result.artifacts.length, 4);
+  await result.recheck();
+  await assert.rejects(verify({ exposed: true }), /accessible anonymously/);
+  await assert.rejects(verify({ published: true }), /must remain a draft/);
+  await assert.rejects(verify({ proof: proofArchive("0".repeat(64)) }), /differs from the verified source/);
+  await assert.rejects(verify({}, fixtureArchive({ selection: "all" })), /Archive inspection failed/);
 });
 
 test("rejects stale source, extra files and a changed evidence payload", async () => {
