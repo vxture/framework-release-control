@@ -1,3 +1,4 @@
+import { readStableEvidenceSecrets, stableEvidenceSecrets } from "./stable-evidence-secrets.mjs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -103,8 +104,8 @@ function mock(archive, { drift = false, selection = "app", digestOfAcceptance = 
   const stable = selection === "all";
   if (stable) Object.assign(input, { selection, channel: "stable", productSha, version: "1.0.0", designSystem: "18.0.0" });
   if (publicSource) Object.assign(input, {
-    sourceVisibility: "public", draftReleaseId: 15, draftAssetId: 16,
-    sourceProofSha256: digest(publicSource.proof),
+    sourceVisibility: "public", sourceProofSha256: digest(publicSource.proof),
+    ...(publicSource.environment ? { evidenceTransport: "environment" } : { draftReleaseId: 15, draftAssetId: 16 }),
   });
   const prepareJob = stable && !wrongPreparation ? "prepare-stable" : "prepare-" + (wrongPreparation ? "app" : selection) + "-rc";
   const repo = { full_name: "VXTURESTUDIO/vxture-framework" };
@@ -222,6 +223,33 @@ test("public FW accepts a protected source proof and refuses exposed or substitu
   });
   await assert.rejects(verify({ proof: proofArchive("0".repeat(64)) }), /differs from the verified source/);
   await assert.rejects(verify({}, fixtureArchive({ selection: "all" })), /Archive inspection failed/);
+});
+
+test("protected environment evidence verifies the same stable ZIP without calling the draft API", async () => {
+  const draft = fixtureArchive({ selection: "all", draft: true });
+  const fixture = mock(draft.bytes, { selection: "all", digestOfAcceptance: draft.digest,
+    publicSource: { proof: proofArchive(), environment: true } });
+  const request = (url, options) => {
+    assert.ok(!String(url).includes("/releases/"));
+    return fixture.fetch(url, options);
+  };
+  const env = Object.fromEntries(stableEvidenceSecrets(draft.bytes));
+  const load = () => readStableEvidenceSecrets(env);
+  const verify = reader => verifyFrameworkArchive("all", fixture.text, digest(fixture.text),
+    "fixture-token", request, undefined, reader);
+  const result = await verify(load);
+  assert.equal(result.artifacts.length, 4);
+  assert.deepEqual(env, {});
+  await result.recheck();
+  await assert.rejects(verify(() => Buffer.from("changed")), /archive digest differs/);
+  await assert.rejects(verify(), /function/);
+
+  const source = Buffer.alloc(393_478, 17);
+  const pieces = stableEvidenceSecrets(source);
+  assert.equal(pieces.length, 12);
+  assert.deepEqual(readStableEvidenceSecrets(Object.fromEntries(pieces)), source);
+  assert.throws(() => readStableEvidenceSecrets(Object.fromEntries(pieces.filter((_, index) => index !== 3))), /missing or out of order/);
+  assert.throws(() => stableEvidenceSecrets(Buffer.alloc(405_001)), /handoff limit/);
 });
 
 test("rejects stale source, extra files and a changed evidence payload", async () => {

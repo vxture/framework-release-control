@@ -1,3 +1,4 @@
+import { readStableEvidenceSecrets } from "./stable-evidence-secrets.mjs";
 import { assertApprovedPublication } from "./publish-app-rc.mjs";
 import { verifyFrameworkArchive } from "./verify-app-rc.mjs";
 import { assertPackageSource, publishToRegistry } from "./registry-app-rc.mjs";
@@ -10,7 +11,8 @@ try {
   const approval = () => assertApprovedPublication(process.env, fetch, "all");
   await approval();
   const { artifacts, recheck } = await verifyFrameworkArchive("all", process.env.FW_STABLE_REQUEST,
-    process.env.REQUEST_SHA256, process.env.FW_RELEASE_PROVENANCE_TOKEN, fetch, value => { stage = value; });
+    process.env.REQUEST_SHA256, process.env.FW_RELEASE_PROVENANCE_TOKEN, fetch, value => { stage = value; },
+    () => readStableEvidenceSecrets(process.env));
   stage = "approved package sources";
   assertPackageSource(artifacts, "all");
   stage = "native approval recheck";
