@@ -28,7 +28,9 @@ export async function assertApprovedPublication(env, request = fetch, selection 
         "X-GitHub-Api-Version": "2022-11-28" },
       redirect: "error", signal: AbortSignal.timeout(15000),
     });
-    assert.ok(response.ok, "Control source or approval could not be verified");
+    if (!response.ok) {
+      throw new Error("Control source or approval could not be verified", { cause: { httpStatus: response.status } });
+    }
     return response.json();
   }
   const [main, approvals, environment] = await Promise.all([

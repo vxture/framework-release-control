@@ -145,6 +145,7 @@ function mock(archive, { drift = false, selection = "app", digestOfAcceptance = 
     }
     assert.equal(options.headers.Authorization, "Bearer fixture-token");
     if (publicSource && path === "/releases/15") {
+      if (publicSource.draftStatus) return new Response(null, { status: publicSource.draftStatus });
       return Response.json({ id: 15, draft: !publicSource.published, author: owner, target_commitish: sourceSha,
         assets: [{ id: 16, name: "fw-stable-evidence.zip", state: "uploaded", uploader: owner,
           size: archive.length, digest: "sha256:" + input.archiveSha256 }] });
@@ -203,16 +204,22 @@ function proofArchive(sourceDigest = acceptance.sourceDigest) {
 
 test("public FW accepts a protected source proof and refuses exposed or substituted draft archives", async () => {
   const draft = fixtureArchive({ selection: "all", draft: true });
-  const verify = (options, archive = draft) => {
+  const verify = (options, archive = draft, stage) => {
     const fixture = mock(archive.bytes, { selection: "all", digestOfAcceptance: archive.digest,
       publicSource: { proof: proofArchive(), ...options } });
-    return verifyFrameworkArchive("all", fixture.text, digest(fixture.text), "fixture-token", fixture.fetch);
+    return verifyFrameworkArchive("all", fixture.text, digest(fixture.text), "fixture-token", fixture.fetch, stage);
   };
   const result = await verify();
   assert.equal(result.artifacts.length, 4);
   await result.recheck();
   await assert.rejects(verify({ exposed: true }), /accessible anonymously/);
   await assert.rejects(verify({ published: true }), /must remain a draft/);
+  let currentStage;
+  await assert.rejects(verify({ draftStatus: 404 }, draft, stage => { currentStage = stage; }), error => {
+    assert.equal(currentStage, "owner draft release metadata");
+    assert.deepEqual(error.cause, { httpStatus: 404 });
+    return true;
+  });
   await assert.rejects(verify({ proof: proofArchive("0".repeat(64)) }), /differs from the verified source/);
   await assert.rejects(verify({}, fixtureArchive({ selection: "all" })), /Archive inspection failed/);
 });

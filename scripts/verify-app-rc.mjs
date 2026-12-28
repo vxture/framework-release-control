@@ -106,8 +106,13 @@ function inspect(bytes, selection) {
   return JSON.parse(result.stdout);
 }
 
-export async function verifyFrameworkArchive(selection, text, requestDigest, token, request = fetch) {
+function checkHttp(response, message) {
+  if (!response.ok) throw new Error(message, { cause: { httpStatus: response.status } });
+}
+
+export async function verifyFrameworkArchive(selection, text, requestDigest, token, request = fetch, stage = () => {}) {
   releaseScope(selection);
+  stage("sealed request and provenance credential");
   const input = approvedRequest(text, requestDigest, selection);
   const publicStable = input.sourceVisibility === "public";
   assert.ok(token);
@@ -118,7 +123,7 @@ export async function verifyFrameworkArchive(selection, text, requestDigest, tok
   });
   const get = async path => {
     const result = await api(path);
-    assert.ok(result.ok, "Release evidence API request failed");
+    checkHttp(result, "Release evidence API request failed");
     assert.ok(!result.headers.get("link")?.includes('rel="next"'), "Incomplete private evidence response");
     return result.json();
   };
@@ -128,6 +133,7 @@ export async function verifyFrameworkArchive(selection, text, requestDigest, tok
     assert.equal(response.total_count, response.jobs.length, "Incomplete workflow jobs");
     return { ...latest, jobs: response.jobs };
   };
+  stage("source repository, CI and preparation metadata");
   const path = `/actions/artifacts/${input.artifactId}`;
   const [repository, main, pulls, ci, prepare, acceptanceRun, artifact] = await Promise.all([
     get(""), get("/commits/main"), get(`/commits/${input.sourceSha}/pulls?per_page=100`),
@@ -155,7 +161,8 @@ export async function verifyFrameworkArchive(selection, text, requestDigest, tok
       assert.ok(download.protocol === "https:" && !download.username && !download.password);
       file = await request(download, { redirect: "error", signal: AbortSignal.timeout(30000) });
     }
-    assert.ok(file.ok && file.body);
+    checkHttp(file, "Release archive download failed");
+    assert.ok(file.body);
     const chunks = [];
     let count = 0;
     for await (const chunk of file.body) {
@@ -187,17 +194,22 @@ export async function verifyFrameworkArchive(selection, text, requestDigest, tok
     return asset;
   }
 
+  stage("source workflow artifact and provenance");
   const bytes = await readArchive(path + "/zip", artifact.size_in_bytes, publicStable ? maxProof : maxArchive);
   verifyAppRcSource(input, { main, pulls, pull, reviews, ci, prepare, acceptanceRun, artifact, bytes }, selection);
   let archive;
   if (publicStable) {
+    stage("public source proof");
     const proof = inspect(bytes, "public-source");
     assert.deepEqual(proof, { schemaVersion: 1, sourceSha: input.sourceSha, sourceDigest: proof.sourceDigest,
       acceptanceRunId: String(input.acceptanceRunId) });
     assert.match(proof.sourceDigest, hash);
+    stage("owner draft release metadata");
     const asset = await draftAsset();
+    stage("private draft asset download");
     const sealed = await readArchive("/releases/assets/" + asset.id, asset.size, maxArchive, "application/octet-stream");
     assert.equal(digest(sealed), input.archiveSha256, "Draft archive digest differs");
+    stage("private draft archive");
     archive = inspect(sealed, "stable-draft");
     assert.equal(archive.acceptance.sourceDigest, proof.sourceDigest, "Evidence differs from the verified source");
     archive.manifest = {
@@ -208,6 +220,7 @@ export async function verifyFrameworkArchive(selection, text, requestDigest, tok
   } else {
     archive = inspect(bytes, selection);
   }
+  stage("acceptance and package inventory");
   const { manifest, acceptance, evidence, packages, candidate } = archive;
   verifyAcceptance(input, acceptance, evidence, selection);
   if (selection === 'ai') verifyAiProductAcceptance(input, acceptance, manifest, candidate);
@@ -235,6 +248,7 @@ export async function verifyFrameworkArchive(selection, text, requestDigest, tok
       assert.equal(latest.conclusion, "success");
     }
   }
+  stage("source and evidence recheck");
   await recheck();
   const artifacts = manifest.artifacts.map(item => ({ ...item, ...archives.get(item.file) }));
   return { artifacts, recheck };
