@@ -46,7 +46,24 @@ def package_metadata(payload):
     return metadata
 
 
+def inspect_public_source(payload):
+    require(len(payload) <= 16384)
+    with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+        entries = archive.infolist()
+        require(len(entries) == 1 and entries[0].filename == "source-proof.json")
+        entry = entries[0]
+        require(0 < entry.file_size <= 4096 and not stat.S_ISLNK(entry.external_attr >> 16))
+        proof = json.loads(archive.read(entry))
+    require(isinstance(proof, dict))
+    return proof
+
+
 def inspect(payload, selection):
+    if selection == "public-source":
+        return inspect_public_source(payload)
+    draft = selection == "stable-draft"
+    if draft:
+        selection = "all"
     require(selection in ("app", "ai", "all"))
     group, suffix, package_count = ("(?:app|ai)", "", 4) if selection == "all" else (selection, r"-rc\.\d+", 2)
     release_file = re.compile(
@@ -69,7 +86,7 @@ def inspect(payload, selection):
                 require(name == "acceptance/")
                 continue
             if name in (MANIFEST, ACCEPTANCE):
-                require(item.file_size <= MAX_JSON)
+                require((not draft or name == ACCEPTANCE) and item.file_size <= MAX_JSON)
                 documents[name] = json.loads(archive.read(item))
             elif EVIDENCE_FILE.fullmatch(name):
                 contents = archive.read(item)
@@ -77,13 +94,15 @@ def inspect(payload, selection):
                 if (selection == "ai" and name == AI_CANDIDATE) or (selection == "all" and name == "acceptance/stable-consumer.json"):
                     require(item.file_size <= MAX_JSON)
                     candidate = json.loads(contents)
-            elif release_file.fullmatch(name):
+            elif release_file.fullmatch(name.removeprefix("accepted-packages/") if draft else name):
+                package_name = name.removeprefix("accepted-packages/") if draft else name
+                require((not draft or name.startswith("accepted-packages/")) and package_name not in packages)
                 packed = archive.read(item)
-                packages[name] = {"bytes": base64.b64encode(packed).decode("ascii"), "metadata": package_metadata(packed)}
+                packages[package_name] = {"bytes": base64.b64encode(packed).decode("ascii"), "metadata": package_metadata(packed)}
             else:
                 raise ValueError("Unexpected App RC archive entry")
-    require(documents.keys() == {MANIFEST, ACCEPTANCE} and len(packages) == package_count)
-    return {"manifest": documents[MANIFEST], "acceptance": documents[ACCEPTANCE],
+    require(documents.keys() == ({ACCEPTANCE} if draft else {MANIFEST, ACCEPTANCE}) and len(packages) == package_count)
+    return {"manifest": documents.get(MANIFEST), "acceptance": documents[ACCEPTANCE],
             "evidence": evidence, "packages": packages, "candidate": candidate}
 
 

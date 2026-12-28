@@ -8,6 +8,8 @@ import { verifyAppRcPackages, verifyAppRcSource } from "./app-rc-evidence.mjs";
 const source = "VXTURESTUDIO/vxture-framework";
 const endpoint = `https://api.github.com/repos/${source}`;
 const maxArchive = 32 * 1024 * 1024;
+const maxProof = 16 * 1024;
+const ownerId = 163819449;
 const integer = value => Number.isSafeInteger(value) && value > 0;
 const sha = /^[0-9a-f]{40}$/;
 const hash = /^[0-9a-f]{64}$/;
@@ -29,6 +31,13 @@ function approvedRequest(text, approvalDigest, selection) {
     assert.match(request.productSha, sha);
   } else {
     assert.equal(request.selection ?? "app", "app");
+  }
+  if (request.sourceVisibility === "public") {
+    assert.equal(selection, "all");
+    assert.ok(integer(request.draftReleaseId) && integer(request.draftAssetId));
+    assert.match(request.sourceProofSha256, hash);
+  } else {
+    assert.ok(request.sourceVisibility === undefined || request.sourceVisibility === "private");
   }
   for (const key of ["sourceSha", "prHeadSha"]) assert.match(request[key], sha);
   for (const key of ["archiveSha256", "acceptanceDigest"]) assert.match(request[key], hash);
@@ -100,15 +109,16 @@ function inspect(bytes, selection) {
 export async function verifyFrameworkArchive(selection, text, requestDigest, token, request = fetch) {
   releaseScope(selection);
   const input = approvedRequest(text, requestDigest, selection);
+  const publicStable = input.sourceVisibility === "public";
   assert.ok(token);
-  const api = (path, redirect = "error") => request(endpoint + path, {
-    headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json",
+  const api = (path, redirect = "error", accept = "application/vnd.github+json") => request(endpoint + path, {
+    headers: { Authorization: `Bearer ${token}`, Accept: accept,
       "X-GitHub-Api-Version": "2022-11-28" },
     redirect, signal: AbortSignal.timeout(15000),
   });
   const get = async path => {
     const result = await api(path);
-    assert.ok(result.ok, "Private evidence API request failed");
+    assert.ok(result.ok, "Release evidence API request failed");
     assert.ok(!result.headers.get("link")?.includes('rel="next"'), "Incomplete private evidence response");
     return result.json();
   };
@@ -124,7 +134,11 @@ export async function verifyFrameworkArchive(selection, text, requestDigest, tok
     run(input.ciRunId, input.ciRunAttempt), run(input.prepareRunId, input.prepareRunAttempt),
     run(input.acceptanceRunId, input.acceptanceRunAttempt), get(path),
   ]);
-  assert.equal(repository.private, true);
+  assert.equal(repository.private, !publicStable);
+  if (publicStable) {
+    assert.equal(repository.visibility, "public");
+    assert.equal((await get("/branches/main")).protected, true);
+  }
   assert.equal(repository.full_name?.toLowerCase(), source.toLowerCase());
   assert.equal(repository.default_branch, "main");
   assert.equal(main.sha, input.sourceSha, "FW main changed");
@@ -133,24 +147,68 @@ export async function verifyFrameworkArchive(selection, text, requestDigest, tok
   const pr = associated[0].number;
   assert.ok(integer(pr));
   const [pull, reviews] = await Promise.all([get(`/pulls/${pr}`), get(`/pulls/${pr}/reviews?per_page=100`)]);
-  assert.ok(integer(artifact.size_in_bytes) && artifact.size_in_bytes <= maxArchive);
-  assert.equal(artifact.digest, `sha256:${input.archiveSha256}`);
-  const redirect = await api(path + "/zip", "manual");
-  assert.equal(redirect.status, 302);
-  const download = new URL(redirect.headers.get("location") ?? "");
-  assert.ok(download.protocol === "https:" && !download.username && !download.password);
-  const file = await request(download, { redirect: "error", signal: AbortSignal.timeout(30000) });
-  assert.ok(file.ok && file.body);
-  const chunks = [];
-  let count = 0;
-  for await (const chunk of file.body) {
-    count += chunk.byteLength;
-    assert.ok(count <= artifact.size_in_bytes, "Archive exceeds the declared size");
-    chunks.push(chunk);
+  async function readArchive(path, size, max, accept) {
+    assert.ok(integer(size) && size <= max, "Invalid archive size");
+    let file = await api(path, "manual", accept);
+    if (file.status === 302) {
+      const download = new URL(file.headers.get("location") ?? "");
+      assert.ok(download.protocol === "https:" && !download.username && !download.password);
+      file = await request(download, { redirect: "error", signal: AbortSignal.timeout(30000) });
+    }
+    assert.ok(file.ok && file.body);
+    const chunks = [];
+    let count = 0;
+    for await (const chunk of file.body) {
+      count += chunk.byteLength;
+      assert.ok(count <= size, "Archive exceeds the declared size");
+      chunks.push(chunk);
+    }
+    assert.equal(count, size, "Archive size differs");
+    return Buffer.concat(chunks, count);
   }
-  const bytes = Buffer.concat(chunks, count);
+  async function draftAsset() {
+    const releasePath = "/releases/" + input.draftReleaseId;
+    const [release, anonymous] = await Promise.all([
+      get(releasePath),
+      request(endpoint + releasePath, { redirect: "error", signal: AbortSignal.timeout(15000) }),
+    ]);
+    assert.equal(anonymous.status, 404, "Release is accessible anonymously");
+    assert.equal(release.id, input.draftReleaseId);
+    assert.equal(release.draft, true, "Stable evidence must remain a draft");
+    assert.equal(release.author?.id, ownerId);
+    assert.equal(release.target_commitish, input.sourceSha);
+    assert.equal(release.assets?.length, 1, "Unexpected draft release contents");
+    const asset = release.assets[0];
+    assert.equal(asset.id, input.draftAssetId);
+    assert.equal(asset.name, "fw-stable-evidence.zip");
+    assert.equal(asset.state, "uploaded");
+    assert.equal(asset.uploader?.id, ownerId);
+    assert.equal(asset.digest, "sha256:" + input.archiveSha256);
+    return asset;
+  }
+
+  const bytes = await readArchive(path + "/zip", artifact.size_in_bytes, publicStable ? maxProof : maxArchive);
   verifyAppRcSource(input, { main, pulls, pull, reviews, ci, prepare, acceptanceRun, artifact, bytes }, selection);
-  const { manifest, acceptance, evidence, packages, candidate } = inspect(bytes, selection);
+  let archive;
+  if (publicStable) {
+    const proof = inspect(bytes, "public-source");
+    assert.deepEqual(proof, { schemaVersion: 1, sourceSha: input.sourceSha, sourceDigest: proof.sourceDigest,
+      acceptanceRunId: String(input.acceptanceRunId) });
+    assert.match(proof.sourceDigest, hash);
+    const asset = await draftAsset();
+    const sealed = await readArchive("/releases/assets/" + asset.id, asset.size, maxArchive, "application/octet-stream");
+    assert.equal(digest(sealed), input.archiveSha256, "Draft archive digest differs");
+    archive = inspect(sealed, "stable-draft");
+    assert.equal(archive.acceptance.sourceDigest, proof.sourceDigest, "Evidence differs from the verified source");
+    archive.manifest = {
+      schemaVersion: 1, sourceSha: input.sourceSha, channel: "stable", selection: "all",
+      acceptanceRunId: String(input.acceptanceRunId), acceptanceDigest: input.acceptanceDigest,
+      artifacts: archive.candidate.packages,
+    };
+  } else {
+    archive = inspect(bytes, selection);
+  }
+  const { manifest, acceptance, evidence, packages, candidate } = archive;
   verifyAcceptance(input, acceptance, evidence, selection);
   if (selection === 'ai') verifyAiProductAcceptance(input, acceptance, manifest, candidate);
   if (selection === 'all') verifyStableConsumer(input, acceptance, manifest, candidate);
@@ -166,6 +224,11 @@ export async function verifyFrameworkArchive(selection, text, requestDigest, tok
       get(`/actions/runs/${input.prepareRunId}`), get(`/actions/runs/${input.acceptanceRunId}`),
     ]);
     assert.equal(after.sha, input.sourceSha, "FW main moved during verification");
+    if (publicStable) {
+      const [branch, currentRepository] = await Promise.all([get("/branches/main"), get(""), draftAsset()]);
+      assert.equal(branch.protected, true);
+      assert.equal(currentRepository.visibility, "public");
+    }
     for (const [latest, attempt] of [[ciAfter, input.ciRunAttempt], [prepareAfter, input.prepareRunAttempt],
       [acceptAfter, input.acceptanceRunAttempt]]) {
       assert.equal(latest.run_attempt, attempt, "Evidence was rerun during verification");

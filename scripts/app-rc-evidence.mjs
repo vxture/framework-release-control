@@ -32,6 +32,7 @@ function exactRun(run, expected, sourceSha) {
 export function verifyAppRcSource(request, { main, pulls, pull, reviews, ci, prepare, acceptanceRun, artifact, bytes }, selection = "app") {
   const { prepareJob } = releaseScope(selection);
   const stableRelease = selection === "all";
+  const publicStable = stableRelease && request.sourceVisibility === "public";
   assert.match(request.sourceSha, sha);
   assert.match(request.prHeadSha, sha);
   assert.match(request.version, stableRelease ? stable : rc);
@@ -67,15 +68,18 @@ export function verifyAppRcSource(request, { main, pulls, pull, reviews, ci, pre
     path: `.github/workflows/${prepareJob}.yml`, event: "workflow_dispatch", job: prepareJob }, request.sourceSha);
   exactRun(acceptanceRun, { id: request.acceptanceRunId, attempt: request.acceptanceRunAttempt,
     path: stableRelease ? ".github/workflows/pl-final-validation.yml" : ".github/workflows/rc-validation.yml",
-    event: "workflow_dispatch", job: stableRelease ? "stable-acceptance" : "acceptance" }, request.sourceSha);
+    event: "workflow_dispatch", job: publicStable ? "isolated-acceptance" : stableRelease ? "stable-acceptance" : "acceptance" }, request.sourceSha);
   assert.equal(artifact.id, request.artifactId);
-  assert.equal(artifact.name, stableRelease ? `fw-stable-${request.sourceSha}` : `fw-${selection}-rc-${request.sourceSha}`);
+  assert.equal(artifact.name, publicStable ? `fw-stable-source-${request.sourceSha}`
+    : stableRelease ? `fw-stable-${request.sourceSha}` : `fw-${selection}-rc-${request.sourceSha}`);
   assert.equal(artifact.workflow_run?.id, prepare.id);
   assert.equal(artifact.workflow_run.head_sha, request.sourceSha);
   assert.equal(artifact.expired, false);
-  assert.equal(artifact.digest, `sha256:${request.archiveSha256}`);
+  const approvedArtifactHash = publicStable ? request.sourceProofSha256 : request.archiveSha256;
+  assert.match(approvedArtifactHash, hash);
+  assert.equal(artifact.digest, `sha256:${approvedArtifactHash}`);
   assert.equal(bytes.byteLength, artifact.size_in_bytes);
-  assert.equal(sha256(bytes), request.archiveSha256, "Artifact digest differs");
+  assert.equal(sha256(bytes), approvedArtifactHash, "Artifact digest differs");
 }
 
 /** Verify a release-format manifest and both archive inventories before any write. */
